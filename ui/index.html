@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; form-action 'none'">
+  <title>排单日历</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="themes.css">
+  <script defer src="themes.js"></script>
+  <script defer src="calendar.js"></script>
+</head>
+<body>
+  <header id="titlebar" class="titlebar">
+    <span class="logo" aria-hidden="true"></span><h1>排单日历</h1>
+    <div class="window-actions">
+      <button id="open-settings" data-tab="settings" class="quiet" title="设置" aria-label="设置">⚙</button>
+      <button data-window="minimize" class="quiet" aria-label="最小化">−</button>
+      <button data-window="maximize" class="quiet" aria-label="最大化或还原">□</button>
+      <button data-window="close" class="quiet" aria-label="关闭窗口">×</button>
+    </div>
+  </header>
+  <div class="shell">
+    <header class="top">
+      <nav class="segments" aria-label="主导航">
+        <button data-tab="calendar" aria-current="page">月历</button>
+        <button data-tab="orders">订单</button>
+        <button data-tab="hourly">时薪</button>
+      </nav>
+      <div class="top-actions">
+        <button id="progress-toggle" class="quiet" aria-controls="progress-panel" aria-expanded="true">收起进度</button>
+        <button id="pin" class="quiet" aria-pressed="false">置顶</button>
+        <button id="alerts" class="quiet" title="提醒与预警">提醒 <span id="alert-count" class="count" hidden></span></button>
+        <button id="new-order" class="primary">＋ 新建订单</button>
+      </div>
+    </header>
+    <p id="notice" role="status" class="toast" hidden></p>
+    <main>
+      <section id="page-calendar" class="calendar-layout">
+        <aside class="card progress" id="progress-panel">
+          <div class="progress-head"><h2 id="progress-title">工作进度</h2><button id="progress-collapse" class="quiet small" aria-label="收起进度">‹</button></div>
+          <div class="segments progress-switch" aria-label="进度视图"><button type="button" data-progress-view="work" aria-current="page">工作</button><button type="button" data-progress-view="income">收入</button></div>
+          <div id="progress-content"></div>
+        </aside>
+        <article class="card calendar-card">
+          <div class="card-heading">
+            <h2 id="month"></h2>
+            <div class="month-tools">
+              <button id="prev" class="small" aria-label="上个月">‹</button>
+              <button id="today" class="small">今天</button>
+              <button id="next" class="small" aria-label="下个月">›</button>
+            </div>
+          </div>
+          <p id="start-prompt" class="start-prompt" role="status" hidden></p>
+          <div class="weekdays" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+          <div id="board" aria-label="月历日期"></div>
+          <div class="legend"><span><i class="sample-bar"></i>制作区间</span><span><i class="sample-dot"></i>正式截稿</span><span><i class="sample-node"></i>制作节点</span></div>
+        </article>
+        <aside class="sidebar">
+          <article class="card agenda">
+            <div class="agenda-head"><div><div id="weekday" class="muted"></div><h2 id="agenda-date"></h2></div><button class="small" id="add-on-day" aria-label="为选中日期新建订单">＋</button></div>
+            <div id="agenda-items"></div>
+          </article>
+          <article class="card overview">
+            <h2>排单概览</h2>
+            <div><span>待交付</span><b id="open-count"></b></div>
+            <div><span>七天内截稿</span><b id="soon-count"></b></div>
+            <div><span>已逾期</span><b id="overdue-count"></b></div>
+          </article>
+        </aside>
+      </section>
+      <section id="page-orders" class="card view" hidden>
+        <div class="card-heading"><h2>订单</h2><div class="table-tools"><label class="check"><input type="checkbox" id="include-done">显示已完成</label><button id="trash" class="small" aria-pressed="false">已删除</button></div></div>
+        <div class="table-scroll"><table><thead><tr><th>稿件</th><th>单主</th><th>正式截稿</th><th>制作区间</th><th>单价</th><th>状态</th></tr></thead><tbody id="order-rows"></tbody></table></div>
+      </section>
+      <section id="page-hourly" class="card view" hidden>
+        <div class="card-heading"><div><h2>时薪</h2><p class="muted">用已填单价和实际工时的订单计算。</p></div><label class="check"><input type="checkbox" id="only-done">仅统计已完稿</label></div>
+        <div id="hourly-total" class="hourly-total"></div>
+        <div class="table-scroll"><table><thead><tr><th>稿件</th><th>单主</th><th>单价</th><th>实际工时</th><th>时薪</th></tr></thead><tbody id="hourly-rows"></tbody></table></div>
+      </section>
+      <section id="page-settings" class="card view settings" hidden>
+        <div class="card-heading"><h2>设置</h2></div>
+        <section class="appearance">
+          <div class="card-heading"><div><h3>外观</h3><p class="muted">白天和夜晚的自定义颜色分别保存。</p></div>
+            <div class="segments" aria-label="明暗模式"><button data-mode="day">白天</button><button data-mode="night">夜晚</button></div>
+          </div>
+          <div class="preset-list" id="theme-presets"></div>
+          <details id="theme-details">
+            <summary>逐项调整界面颜色</summary>
+            <div id="theme-colors"></div>
+            <button id="theme-reset" type="button">恢复本套默认色</button>
+          </details>
+        </section>
+        <section class="appearance">
+          <details id="phase-colors-details">
+            <summary>制作节点颜色</summary>
+            <div id="phase-color-list" class="phase-color-list"></div>
+          </details>
+        </section>
+        <section class="appearance">
+          <details id="shortcuts-details">
+            <summary>快捷键</summary>
+            <form id="phase-shortcut-form">
+              <label class="field">拖动制作节点
+                <select id="phase-pointer-button">
+                  <option value="1">鼠标中键</option>
+                  <option value="0">鼠标左键（需搭配修饰键）</option>
+                </select>
+              </label>
+              <div class="shortcut-modifiers" role="group" aria-label="需同时按住的修饰键">
+                <label class="check"><input type="checkbox" value="ctrl">Ctrl</label>
+                <label class="check"><input type="checkbox" value="alt">Alt</label>
+                <label class="check"><input type="checkbox" value="shift">Shift</label>
+              </div>
+              <button type="submit" class="small primary">保存快捷键</button>
+            </form>
+          </details>
+        </section>
+        <form id="settings-form">
+          <section><h3>正式截稿提醒</h3><div id="offsets"></div><button id="add-offset" type="button">＋ 添加提前天数</button></section>
+          <section class="preferences">
+            <label class="check"><input type="checkbox" id="pref-popup">有新提醒时弹窗</label>
+            <label class="check"><input type="checkbox" id="pref-startup">登录 Windows 时启动</label>
+            <label class="field">每天可用工时<input id="pref-capacity" type="number" min="0" max="24" step=".01" placeholder="选填"></label>
+          </section>
+          <footer><button type="submit" class="primary">保存设置</button><button type="button" id="preview-alert">试播提醒</button></footer>
+        </form>
+      </section>
+    </main>
+  </div>
+  <dialog id="editor">
+    <form id="order-form">
+      <header class="dialog-heading"><h2 id="editor-title"></h2><button type="button" data-close="editor" class="icon" aria-label="关闭订单表单">×</button></header>
+      <div class="form-body">
+        <div class="form-grid">
+          <label class="field">稿件名称<input name="title" required></label>
+          <label class="field">单主昵称<input name="client"></label>
+          <label class="field wide">订单链接<input name="link" placeholder="https://"></label>
+          <label class="field">正式截稿<span class="date-field"><input name="deadline" placeholder="年/月/日"><button type="button" class="small date-open" aria-label="选择正式截稿日期">选日期</button></span></label>
+          <label class="field">制作开始<span class="date-field"><input name="start" placeholder="年/月/日"><button type="button" class="small date-open" aria-label="选择制作开始日期">选日期</button></span></label>
+          <label class="field">制作结束<span class="date-field"><input name="end" placeholder="年/月/日"><button type="button" class="small date-open" aria-label="选择制作结束日期">选日期</button></span></label>
+          <label class="field">单价（元）<input name="price" inputmode="decimal"></label>
+          <label class="field">实际工时<input name="hours" inputmode="decimal"></label>
+          <label class="field">预计剩余工时<input name="remaining" inputmode="decimal"></label>
+          <label class="field wide">备注<textarea name="note" rows="3"></textarea></label>
+        </div>
+        <div class="editor-details">
+          <label class="check"><input type="checkbox" name="done">已完稿</label>
+          <label class="check"><input type="checkbox" name="paid">已收款</label>
+          <button type="button" id="editor-colors" class="small"><i class="swatch"></i> 单主颜色</button>
+        </div>
+        <section class="phase-card">
+          <div class="card-heading"><h3>制作节点</h3><button type="button" class="small" id="add-phase">＋ 自定义节点</button></div>
+          <div id="phase-rows"></div>
+        </section>
+        <div id="deadline-change" class="change" hidden></div>
+        <p id="form-error" role="alert" class="form-error" hidden></p>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" id="history" class="quiet" hidden>截稿历史</button><span></span>
+        <button type="button" data-close="editor">取消</button><button type="submit" id="save-order" class="primary">保存排单</button>
+      </footer>
+    </form>
+  </dialog>
+  <div id="order-note-preview" role="tooltip" hidden></div>
+  <dialog id="message"><header class="dialog-heading"><h2 id="message-title"></h2><button data-close="message" class="icon" aria-label="关闭">×</button></header><div id="message-body"></div><footer class="dialog-footer"><span></span><button data-close="message" id="message-cancel" hidden>取消</button><button id="message-ok" class="primary">已查看</button></footer></dialog>
+  <dialog id="custom-phase">
+    <form id="custom-phase-form">
+      <header class="dialog-heading"><h2 id="custom-phase-title">自定义节点</h2><button type="button" data-close="custom-phase" class="icon" aria-label="关闭节点编辑">×</button></header>
+      <div class="form-body"><p id="custom-phase-context" class="muted"></p><label class="field">节点名称<input id="custom-phase-name" required maxlength="40" placeholder="例如：配色确认"></label>
+        <label class="field phase-date-label">节点日期<span class="date-field"><input id="custom-phase-date" required placeholder="年/月/日"><button type="button" class="small date-open" id="custom-phase-picker">选日期</button></span></label>
+        <p id="custom-phase-error" class="form-error" role="alert" hidden></p></div>
+      <footer class="dialog-footer"><span></span><button type="button" data-close="custom-phase">取消</button><button type="submit" id="custom-phase-submit" class="primary">设置节点</button></footer>
+    </form>
+  </dialog>
+  <div id="menu" class="floating-menu" hidden></div>
+  <div id="date-picker" class="date-picker" hidden></div>
+</body>
+</html>

@@ -1,0 +1,1354 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, text, className) => {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+};
+function action(label, callback, className) {
+  const button = el("button", label, className);
+  button.type = "button";
+  button.addEventListener("click", callback);
+  return button;
+}
+
+const notePreview = $("order-note-preview");
+let noteTarget, noteTimer;
+
+function hideOrderNote() {
+  clearTimeout(noteTimer);
+  noteTarget?.removeAttribute("aria-describedby");
+  noteTarget = null;
+  notePreview.hidden = true;
+}
+
+function addOrderNote(target, order, label = target) {
+  if (!order.note?.trim()) return;
+  const description = target.title || order.title;
+  target.removeAttribute("title");
+  const dot = el("span", undefined, "order-note-dot");
+  dot.setAttribute("aria-hidden", "true");
+  label.prepend(dot);
+
+  function preview(x, y) {
+    hideOrderNote();
+    noteTarget = target;
+    noteTimer = setTimeout(() => {
+      if (!target.isConnected) return;
+      notePreview.replaceChildren(el("div", description, "order-note-heading"), el("div", order.note, "order-note-text"));
+      notePreview.hidden = false;
+      const margin = 8, offset = 14;
+      const { width, height } = notePreview.getBoundingClientRect();
+      notePreview.style.left = Math.max(margin, Math.min(x + offset, window.innerWidth - width - margin)) + "px";
+      const below = y + offset;
+      notePreview.style.top = Math.max(margin, below + height <= window.innerHeight - margin ? below : y - height - offset) + "px";
+      target.setAttribute("aria-describedby", notePreview.id);
+    }, 350);
+  }
+  function dismiss() {
+    if (noteTarget === target) hideOrderNote();
+  }
+  target.addEventListener("pointerenter", (event) => {
+    if (event.pointerType === "mouse") preview(event.clientX, event.clientY);
+  });
+  target.addEventListener("pointerleave", dismiss);
+  target.addEventListener("focus", () => {
+    if (!target.matches(":focus-visible")) return;
+    const { left, bottom } = target.getBoundingClientRect();
+    preview(left, bottom);
+  });
+  target.addEventListener("blur", dismiss);
+}
+
+window.addEventListener("resize", hideOrderNote);
+window.addEventListener("scroll", hideOrderNote, true);
+document.addEventListener("contextmenu", hideOrderNote, true);
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") hideOrderNote(); });
+
+const iso = (date) => date.toISOString().slice(0, 10);
+const dateAt = (value) => new Date(value + "T00:00:00Z");
+const days = (value, count) => iso(new Date(dateAt(value).getTime() + count * 86400000));
+const firstOfMonth = (value) => value.slice(0, 7) + "-01";
+const monthAt = (value, step) => {
+  const d = dateAt(firstOfMonth(value));
+  d.setUTCMonth(d.getUTCMonth() + step);
+  return iso(d);
+};
+const zhDate = (value) => value ? value.slice(0, 4) + "年" + Number(value.slice(5, 7)) + "月" + Number(value.slice(8, 10)) + "日" : "";
+const zhMonth = (value) => value.slice(0, 4) + "年 " + Number(value.slice(5, 7)) + "月";
+const palette = ["#cfe1f0", "#d1e8de", "#f1dbe0", "#f2e4cd", "#dfdaed", "#d8e9ef"];
+const phaseDefaults = ["草稿", "线稿", "成图"];
+const defaultPhaseColors = { 草稿: "#efcb62", 线稿: "#8bbf99", 成图: "#b2a3df", "@custom": "#a9cadd" };
+const phaseKey = (name) => name.trim().normalize("NFKC").toLowerCase();
+const expense = (value) => value == null || value === "" ? "—" : "¥" + Number(value).toFixed(2);
+const validColor = (value) => typeof value === "string" && /^#[a-f0-9]{6}$/i.test(value);
+const byId = (id) => state.orders.find((order) => order.id === Number(id));
+const spanOf = (order) => order.start || order.end ? [order.start || order.end, order.end || order.start] : null;
+let state, month, selected, currentOrder, draftColor, draftDateConfirmed, gesture, pickerInput, pickerMonth, noticeTimer;
+let appearance, progress, themeQueue = Promise.resolve(), customTarget, trashView = false;
+let phaseSettingsSignature = "";
+let blockClick = 0;
+let messageAction = null;
+let updating = false;
+let orderClickTimer, startOrderId;
+const shownReminders = new Set();
+
+async function rpc(action, payload) {
+  const { error, value } = await window.pywebview.api.request(action, payload);
+  if (error) throw new Error(error);
+  return value;
+}
+
+function notify(text) {
+  const box = $("notice");
+  box.textContent = text;
+  box.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { box.hidden = true; }, 2800);
+}
+
+function markStartOrder() {
+  for (const button of $("board").querySelectorAll("[data-order]")) {
+    button.classList.toggle("start-order", Number(button.dataset.order) === startOrderId);
+  }
+  const order = startOrderId == null ? null : byId(startOrderId);
+  $("start-prompt").hidden = !order;
+  if (order) $("start-prompt").textContent = "「" + order.title + "」双击日历日期设为制作开始日 · Esc 取消";
+}
+
+function pickStartFor(order) {
+  if (order.done) return;
+  hideOrderNote();
+  startOrderId = order.id;
+  if ($("page-calendar").hidden) document.querySelector('[data-tab="calendar"]').click();
+  markStartOrder();
+}
+
+function bindOrderClick(button, order, focusField = "title") {
+  button.addEventListener("click", (event) => {
+    if (performance.now() < blockClick || event.target.closest(".phase-chip")) return;
+    clearTimeout(orderClickTimer);
+    if (event.detail === 0 || order.done) {
+      editOrder(order, {}, focusField);
+    } else if (event.detail === 1) {
+      orderClickTimer = setTimeout(() => {
+        if (button.isConnected && !button.closest("[hidden]")) editOrder(order, {}, focusField);
+      }, 500);
+    }
+  });
+  button.addEventListener("dblclick", (event) => {
+    if (performance.now() < blockClick || event.target.closest(".phase-chip")) return;
+    clearTimeout(orderClickTimer);
+    pickStartFor(order);
+  });
+}
+
+async function refresh({ recalc = true } = {}) {
+  state = await rpc("state");
+  if (!appearance) {
+    appearance = structuredClone(state.settings.appearance);
+    applyAppearance();
+    renderAppearance();
+  }
+  progress ||= { ...state.settings.progress };
+  selected ||= state.today;
+  month ||= firstOfMonth(selected);
+  if (recalc) {
+    renderMonth();
+    renderTables();
+  }
+  renderPhaseColors();
+  $("pin").setAttribute("aria-pressed", String(state.settings.pin));
+  const count = $("alert-count");
+  count.textContent = String(state.reminders.length + state.warnings.length);
+  count.hidden = count.textContent === "0";
+  updateAlerts();
+}
+
+function clientColor(order) {
+  const client = order.client.trim().toLowerCase();
+  const saved = state.colors[client];
+  if (validColor(saved)) return saved;
+  const sum = Array.from(client).reduce((hash, char) => hash + char.codePointAt(0), 0);
+  return palette[sum % palette.length];
+}
+
+function phaseColor(name) {
+  const key = phaseKey(name);
+  const saved = state.phase_colors?.[key];
+  const generic = state.phase_colors?.["@custom"];
+  return validColor(saved) ? saved : defaultPhaseColors[key] ||
+    (validColor(generic) ? generic : defaultPhaseColors["@custom"]);
+}
+
+function colorInk(hex) {
+  const channels = hex.slice(1).match(/../g).map((part) => {
+    const value = parseInt(part, 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+  return luminance > 0.179 ? "#211b17" : "#ffffff";
+}
+
+function weeksFor(value) {
+  const start = firstOfMonth(value);
+  const weekday = dateAt(start).getUTCDay();
+  const first = days(start, -((weekday + 6) % 7));
+  const edge = monthAt(start, 1);
+  const weeks = [];
+  for (let day = first; day < edge; day = days(day, 7)) {
+    weeks.push(Array.from({ length: 7 }, (_, index) => days(day, index)));
+  }
+  return weeks;
+}
+
+function eventsOn(day) {
+  const reminders = [], nodes = [], schedules = [];
+  for (const order of state.orders) {
+    if (order.deadline === day) reminders.push({ order, kind: "正式截稿", mark: "due" });
+    for (const phase of order.phases) {
+      if (phase.date === day) nodes.push({ order, kind: phase.name + (phase.done ? " ✓" : ""), mark: "phase", phase });
+    }
+    const span = spanOf(order);
+    if (!order.done && span && span[0] <= day && day <= span[1]) schedules.push({ order, kind: "制作排期", mark: "work" });
+  }
+  return [...reminders, ...nodes, ...schedules];
+}
+
+function layoutWeek(week) {
+  const lanes = [];
+  return state.orders.flatMap((order) => {
+    if (order.done) return [];
+    const span = spanOf(order);
+    const phases = order.phases.filter((phase) => week.includes(phase.date));
+    const entries = [];
+    if (span && span[0] <= week[6] && span[1] >= week[0]) {
+      entries.push({ order, left: Math.max(0, week.indexOf(span[0])),
+        right: week.includes(span[1]) ? week.indexOf(span[1]) : 6, span,
+        phases: phases.filter((phase) => phase.date >= span[0] && phase.date <= span[1]) });
+    }
+    const outside = phases.filter((phase) => !span || phase.date < span[0] || phase.date > span[1]);
+    for (const day of new Set(outside.map((phase) => phase.date))) {
+      const index = week.indexOf(day);
+      entries.push({ order, left: index, right: index, span: null, phases: outside.filter((phase) => phase.date === day) });
+    }
+    return entries;
+  }).sort((a, b) => a.left - b.left || b.right - a.right || a.order.id - b.order.id).map((entry) => {
+    let lane = lanes.findIndex((end) => end < entry.left);
+    if (lane === -1) lane = lanes.length;
+    lanes[lane] = entry.right;
+    return { ...entry, lane };
+  });
+}
+
+function drawOrderBar(week, { order, left, right, lane, span, phases }, deadlineRows) {
+  const bar = el("button", undefined, "bar");
+  bar.dataset.order = order.id;
+  bindOrderClick(bar, order);
+  if (!span) bar.classList.add("detached-node");
+  if (phases.length) bar.classList.add("with-nodes");
+  bar.style.gridColumn = (left + 1) + " / " + (right + 2);
+  bar.style.gridRow = String(lane + 2 + deadlineRows);
+  bar.style.setProperty("--work-color", clientColor(order));
+  const description = [order.title, span && span.map(zhDate).join(" 至 "),
+    ...phases.map((phase) => zhDate(phase.date) + " " + phase.name + (phase.done ? "（已完成）" : ""))].filter(Boolean);
+  bar.title = description.join(" · ");
+  bar.setAttribute("aria-label", bar.title);
+  const start = el("span", undefined, "handle");
+  const end = el("span", undefined, "handle");
+  if (span?.[0] === week[left]) start.dataset.edge = "start"; else start.classList.add("inactive");
+  if (span?.[1] === week[right]) end.dataset.edge = "end"; else end.classList.add("inactive");
+  const label = el("span", order.title, "bar-label");
+  addOrderNote(bar, order, label);
+  bar.append(start, label, end);
+  const daysWide = right - left + 1;
+  for (const day of new Set(phases.map((phase) => phase.date))) {
+    const mark = el("span", undefined, "phase-on-bar");
+    mark.dataset.day = day;
+    mark.style.left = (week.indexOf(day) - left) * 100 / daysWide + "%";
+    mark.style.width = 100 / daysWide + "%";
+    for (const phase of phases.filter((item) => item.date === day)) {
+      const chip = el("span", phase.name + (phase.done ? " ✓" : ""), "phase-chip");
+      const color = phaseColor(phase.name);
+      chip.dataset.phase = phase.name;
+      chip.dataset.phaseIndex = order.phases.indexOf(phase);
+      chip.title = phase.name + " · " + zhDate(day) + " · " + phaseShortcutLabel() + "拖动";
+      chip.style.setProperty("--phase-color", color);
+      chip.style.setProperty("--phase-ink", colorInk(color));
+      mark.append(chip);
+    }
+    bar.append(mark);
+  }
+  return bar;
+}
+
+function renderMonth() {
+  hideOrderNote();
+  $("month").textContent = zhMonth(month);
+  const board = $("board");
+  const collection = document.createDocumentFragment();
+  for (const week of weeksFor(month)) {
+    const row = el("div", undefined, "week");
+    const layout = layoutWeek(week);
+    const deadlines = week.map((day) => state.orders.filter((order) => !order.done && order.deadline === day));
+    const deadlineRows = Math.min(3, Math.max(...deadlines.map((orders) => orders.length)));
+    if (deadlineRows) {
+      row.classList.add("with-deadlines");
+      row.style.setProperty("--deadline-rows", deadlineRows);
+    }
+    if (layout.some((entry) => entry.lane < 3 && entry.phases.length)) row.classList.add("week-with-nodes");
+    row.style.setProperty("--tracks", String(Math.max(2, Math.min(3, layout.reduce((n, item) => Math.max(n, item.lane + 1), 0)))));
+    week.forEach((day, index) => {
+      const cell = el("button", undefined, "day");
+      cell.dataset.day = day;
+      cell.style.gridColumn = String(index + 1);
+      cell.setAttribute("aria-label", zhDate(day));
+      cell.setAttribute("aria-pressed", String(day === selected));
+      if (day === state.today) cell.classList.add("current");
+      if (firstOfMonth(day) !== month) cell.classList.add("outside");
+      const marks = el("span", undefined, "marks");
+      if (layout.some((entry) => entry.lane >= 3 && entry.phases.some((phase) => phase.date === day))) {
+        marks.append(el("span", "◆", "node"));
+      }
+      const hidden = layout.filter((entry) => entry.lane >= 3 && entry.left <= index && entry.right >= index).length;
+      if (hidden) marks.append(el("span", "+" + hidden, "more"));
+      cell.append(el("span", String(Number(day.slice(8))), "day-label"), marks);
+      row.append(cell);
+      const dueOrders = deadlines[index];
+      for (const [position, order] of dueOrders.slice(0, dueOrders.length > 3 ? 2 : 3).entries()) {
+        const chip = el("button", "截稿 · " + (order.client || order.title), "cutoff-chip");
+        chip.dataset.order = order.id;
+        bindOrderClick(chip, order, spanOf(order) ? "deadline" : "start");
+        chip.title = zhDate(day) + "正式截稿 · " + order.title + (order.client ? " · " + order.client : "");
+        chip.setAttribute("aria-label", chip.title + "，编辑订单");
+        addOrderNote(chip, order);
+        chip.style.gridColumn = String(index + 1);
+        chip.style.gridRow = String(position + 2);
+        chip.addEventListener("contextmenu", (event) => {
+          event.stopPropagation();
+          openMenu(event, day, order);
+        });
+        row.append(chip);
+      }
+      if (dueOrders.length > 3) {
+        const more = action("+" + (dueOrders.length - 2) + " 笔截稿", () => selectDay(day), "cutoff-chip");
+        more.style.gridColumn = String(index + 1);
+        more.style.gridRow = "4";
+        row.append(more);
+      }
+    });
+    for (const entry of layout.filter((item) => item.lane < 3)) row.append(drawOrderBar(week, entry, deadlineRows));
+    collection.append(row);
+  }
+  board.replaceChildren(collection);
+  markStartOrder();
+  renderAgenda();
+}
+
+function selectDay(value) {
+  selected = value;
+  for (const cell of $("board").querySelectorAll(".day")) {
+    const active = String(cell.dataset.day === selected);
+    if (cell.getAttribute("aria-pressed") !== active) cell.setAttribute("aria-pressed", active);
+  }
+  renderAgenda();
+}
+
+function renderAgenda() {
+  $("agenda-date").textContent = zhDate(selected);
+  $("weekday").textContent = new Intl.DateTimeFormat("zh-CN", { weekday: "long", timeZone: "UTC" }).format(dateAt(selected));
+  const agenda = $("agenda-items");
+  agenda.replaceChildren();
+  for (const { order, kind, phase } of eventsOn(selected)) {
+    const card = el("button", undefined, "agenda-item");
+    bindOrderClick(card, order);
+    const detail = el("small", [kind, order.client].filter(Boolean).join(" · "));
+    if (phase) {
+      const dot = el("i", undefined, "agenda-phase-dot");
+      dot.style.background = phaseColor(phase.name);
+      detail.prepend(dot);
+    }
+    const label = el("b", order.title);
+    addOrderNote(card, order, label);
+    card.append(label, detail);
+    card.addEventListener("contextmenu", (event) => {
+      if (phase) openPhaseMenu(event, { order, phase, index: order.phases.indexOf(phase) });
+      else openMenu(event, selected, order);
+    });
+    agenda.append(card);
+  }
+  if (!agenda.children.length) agenda.append(el("p", "这天没有排单", "empty"));
+  const active = state.orders.filter(({ done }) => !done);
+  $("open-count").textContent = active.length;
+  $("soon-count").textContent = active.filter((order) => order.deadline >= state.today && order.deadline <= days(state.today, 7)).length;
+  $("overdue-count").textContent = active.filter((order) => order.deadline && order.deadline < state.today).length;
+  renderProgress();
+}
+
+function progressCard(label, completed, total, description) {
+  const percent = total ? Math.round(completed / total * 100) : 0;
+  const card = el("div", undefined, "progress-card");
+  const ring = el("div", undefined, "ring");
+  ring.style.setProperty("--ratio", percent + "%");
+  ring.setAttribute("aria-label", label + " " + percent + "%");
+  ring.append(el("b", percent + "%"));
+  const caption = el("div");
+  caption.append(el("strong", label), el("small", description));
+  card.append(ring, caption);
+  return card;
+}
+
+function renderProgress() {
+  const panel = $("progress-panel");
+  panel.hidden = !progress.expanded;
+  $("page-calendar").classList.toggle("has-progress", progress.expanded);
+  $("progress-toggle").setAttribute("aria-expanded", String(progress.expanded));
+  $("progress-toggle").textContent = progress.expanded ? "收起进度" : "展开进度";
+  const content = $("progress-content");
+  content.replaceChildren();
+  $("progress-title").textContent = progress.tab === "income" ? "收入统计" : "工作进度";
+  for (const button of panel.querySelectorAll("[data-progress-view]")) {
+    if (button.dataset.progressView === progress.tab) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  if (!progress.expanded) return;
+  if (progress.tab === "income") {
+    const priced = state.orders.filter((order) => order.price != null);
+    const total = priced.reduce((sum, order) => sum + Math.round(Number(order.price) * 100), 0);
+    const received = priced.filter((order) => order.paid).reduce((sum, order) => sum + Math.round(Number(order.price) * 100), 0);
+    content.append(progressCard("已收款占比", received, total, "按已填写单价"));
+    for (const [label, amount] of [["已收款", received], ["未标记收款", total - received], ["总单价", total]]) {
+      const line = el("div", undefined, "income-line");
+      line.append(el("span", label), el("b", expense(amount / 100)));
+      content.append(line);
+    }
+    return;
+  }
+  const daily = [], overall = [];
+  for (const order of state.orders) {
+    const phases = order.phases;
+    const dayPhases = phases.filter((phase) => phase.date === selected);
+    const span = spanOf(order);
+    if (dayPhases.length) daily.push(...dayPhases.map((phase) => order.done || phase.done));
+    else if (order.deadline === selected || span && span[0] <= selected && selected <= span[1]) daily.push(order.done);
+    if (phases.length) overall.push(...phases.map((phase) => order.done || phase.done));
+    else overall.push(order.done);
+  }
+  const todayLabel = selected === state.today ? "今日" : "所选日期";
+  const selectedDone = daily.filter(Boolean).length;
+  const overallDone = overall.filter(Boolean).length;
+  content.append(progressCard(todayLabel, selectedDone, daily.length, selectedDone + " / " + daily.length + " 项已完成"),
+                 progressCard("总览", overallDone, overall.length, overallDone + " / " + overall.length + " 项已完成"));
+}
+
+async function setProgress(changes) {
+  const prior = progress;
+  progress = { ...progress, ...changes };
+  renderProgress();
+  try { await rpc("progress", progress); }
+  catch (error) { progress = prior; renderProgress(); notify(error.message); }
+}
+
+function renderTables() {
+  const orders = [...state.orders].sort((a, b) => Number(a.done) - Number(b.done) || (a.deadline || "9999").localeCompare(b.deadline || "9999"));
+  const orderRows = $("order-rows"), hourlyRows = $("hourly-rows");
+  orderRows.replaceChildren();
+  hourlyRows.replaceChildren();
+  let income = 0, time = 0;
+  for (const order of orders) {
+    if (!trashView && (!order.done || $("include-done").checked)) {
+      const row = orderRows.insertRow();
+      const title = el("button", order.title);
+      bindOrderClick(title, order);
+      addOrderNote(title, order);
+      row.insertCell().append(title);
+      const span = spanOf(order);
+      for (const value of [order.client, zhDate(order.deadline), span?.map(zhDate).join(" 至 "), expense(order.price), order.done ? "已完稿" : "待交付"]) {
+        row.insertCell().textContent = value || "—";
+      }
+      row.addEventListener("contextmenu", (event) => openMenu(event, null, order));
+    }
+    if (order.price != null && order.hours > 0 && (order.done || !$("only-done").checked)) {
+      const row = hourlyRows.insertRow();
+      row.insertCell().append(action(order.title, () => editOrder(order)));
+      const cost = Number(order.price), hours = Number(order.hours);
+      for (const value of [order.client, expense(cost), hours.toFixed(2), expense(cost / hours)]) row.insertCell().textContent = value || "—";
+      income += cost;
+      time += hours;
+    }
+  }
+  if (trashView) {
+    for (const order of [...state.deleted].sort((a, b) => b.deleted_at.localeCompare(a.deleted_at))) {
+      const row = orderRows.insertRow();
+      for (const field of [order.title, order.client, zhDate(order.deadline), "—", expense(order.price)]) {
+        row.insertCell().textContent = field || "—";
+      }
+      row.insertCell().append(action("恢复", () => deleteOrder(order, false), "small"));
+    }
+  }
+  if (!orderRows.children.length) orderRows.insertRow().insertCell().textContent = trashView ? "没有已删除的订单" : "没有符合条件的订单";
+  $("hourly-total").textContent = time ? "综合时薪 " + expense(income / time) + " / 小时，合计 " + time.toFixed(2) + " 小时" : "还没有可计算时薪的订单";
+}
+
+function moveMonth(direction) {
+  month = monthAt(month, direction);
+  selected = month;
+  renderMonth();
+}
+
+function hitDay(x, y) {
+  const week = Array.from($("board").children).find((row) => {
+    const bounds = row.getBoundingClientRect();
+    return x >= bounds.left && x < bounds.right && y >= bounds.top - 2 && y < bounds.bottom + 2;
+  });
+  if (!week) return null;
+  const bounds = week.getBoundingClientRect();
+  const column = Math.min(6, Math.floor((x - bounds.left) / bounds.width * 7));
+  return week.querySelectorAll(".day")[column] || null;
+}
+
+const board = $("board");
+function phaseShortcutLabel() {
+  const { button, modifiers } = state.settings.phase_shortcut;
+  const labels = { ctrl: "Ctrl", alt: "Alt", shift: "Shift" };
+  return [...modifiers.map((key) => labels[key]), button === 1 ? "中键" : "左键"].join(" + ") + " ";
+}
+
+function phaseAt(element) {
+  const chip = element.closest(".phase-chip");
+  if (!chip) return null;
+  const order = byId(chip.closest(".bar").dataset.order);
+  const index = Number(chip.dataset.phaseIndex);
+  return order?.phases[index] ? { order, index, phase: order.phases[index], chip } : null;
+}
+
+function matchesPhaseShortcut(event) {
+  const { button, modifiers } = state.settings.phase_shortcut;
+  return event.button === button && !event.metaKey &&
+    ["ctrl", "alt", "shift"].every((key) => event[key + "Key"] === modifiers.includes(key));
+}
+
+board.addEventListener("pointerdown", (event) => {
+  if (!state || updating || gesture || event.target.closest(".cutoff-chip")) return;
+  const node = phaseAt(event.target);
+  if (node) {
+    if (matchesPhaseShortcut(event)) {
+      event.preventDefault();
+      gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, anchor: node.phase.date,
+        node, moved: false };
+    }
+    return;
+  }
+  if (event.button !== 0) return;
+  const bar = event.target.closest(".bar");
+  if (bar?.classList.contains("detached-node")) return;
+  const anchor = hitDay(event.clientX, event.clientY)?.dataset.day;
+  if (!anchor) return;
+  gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, anchor, bar,
+    order: bar && byId(bar.dataset.order), edge: event.target.dataset.edge, moved: false };
+});
+for (const type of ["mousedown", "auxclick"]) {
+  board.addEventListener(type, (event) => {
+    if (event.button === 1 && event.target.closest(".phase-chip")) event.preventDefault();
+  });
+}
+window.addEventListener("pointermove", (event) => {
+  if (!gesture || gesture.id !== event.pointerId) return;
+  const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
+  if (!gesture.moved && Math.hypot(dx, dy) < 6) return;
+  if (!gesture.moved) {
+    hideOrderNote();
+    gesture.moved = true;
+    gesture.bar?.classList.add("dragging");
+    gesture.node?.chip.classList.add("dragging");
+    board.setPointerCapture(event.pointerId);
+  }
+  if (gesture.bar || gesture.node) {
+    const cell = hitDay(event.clientX, event.clientY);
+    if (gesture.target !== cell) {
+      gesture.target?.classList.remove("drop-target");
+      gesture.target = cell;
+      cell?.classList.add("drop-target");
+    }
+  }
+});
+function endDrag(event, canceled) {
+  if (!gesture || gesture.id !== event.pointerId) return;
+  const drag = gesture;
+  gesture = null;
+  if (!drag.moved) return;
+  blockClick = performance.now() + 160;
+  drag.target?.classList.remove("drop-target");
+  drag.bar?.classList.remove("dragging");
+  drag.node?.chip.classList.remove("dragging");
+  if (canceled) return;
+  if (drag.node) {
+    const target = hitDay(event.clientX, event.clientY)?.dataset.day;
+    if (target && target !== drag.anchor) {
+      updating = true;
+      updatePhase(drag.node, { date: target }, { select: target, feedback: "节点已移到" + zhDate(target) })
+        .finally(() => { updating = false; });
+    }
+    return;
+  }
+  if (!drag.order) {
+    const x = event.clientX - drag.x, y = event.clientY - drag.y;
+    if (Math.abs(x) >= 55 && Math.abs(x) > Math.abs(y) * 1.25) moveMonth(x < 0 ? 1 : -1);
+    return;
+  }
+  const target = hitDay(event.clientX, event.clientY)?.dataset.day;
+  if (!target || target === drag.anchor) return;
+  const delta = Math.round((dateAt(target) - dateAt(drag.anchor)) / 86400000);
+  const [from, to] = spanOf(drag.order);
+  const start = drag.edge === "end" ? from : days(from, delta);
+  const end = drag.edge === "start" ? to : days(to, delta);
+  if (start > end) { notify("制作结束不能早于开始。"); return; }
+  updating = true;
+  rpc("schedule", { id: drag.order.id, previous: [drag.order.start, drag.order.end], start, end })
+    .then(() => refresh()).then(() => notify("制作区间已更新"))
+    .catch((error) => notify(error.message)).finally(() => { updating = false; });
+}
+window.addEventListener("pointerup", (event) => endDrag(event, false));
+window.addEventListener("pointercancel", (event) => endDrag(event, true));
+board.addEventListener("click", (event) => {
+  if (performance.now() < blockClick) return;
+  const node = phaseAt(event.target);
+  if (node) { selectDay(node.phase.date); return; }
+  const cell = event.target.closest(".day");
+  if (cell) selectDay(cell.dataset.day);
+});
+board.addEventListener("dblclick", async (event) => {
+  const cell = event.target.closest(".day");
+  if (!cell || startOrderId == null || updating || performance.now() < blockClick) return;
+  updating = true;
+  try {
+    const start = cell.dataset.day;
+    await rpc("set_start", { id: startOrderId, start });
+    startOrderId = null;
+    await refresh();
+    notify("制作开始日已设置为" + zhDate(start) + " · Ctrl+Z 撤销");
+  } catch (error) { notify(error.message); }
+  finally { updating = false; }
+});
+board.addEventListener("contextmenu", (event) => {
+  const node = phaseAt(event.target);
+  if (node) { openPhaseMenu(event, node); return; }
+  const bar = event.target.closest(".bar");
+  const cell = hitDay(event.clientX, event.clientY);
+  if (cell) openMenu(event, cell.dataset.day, bar ? byId(bar.dataset.order) : null);
+});
+
+function placePopup(popup, owner, x, y) {
+  (owner || document.body).append(popup);
+  popup.hidden = false;
+  const bounds = owner?.getBoundingClientRect();
+  const left = bounds?.left ?? 0, top = bounds?.top ?? 0;
+  const right = bounds?.right ?? window.innerWidth, bottom = bounds?.bottom ?? window.innerHeight;
+  popup.style.left = Math.max(left + 6, Math.min(x, right - popup.offsetWidth - 6)) + "px";
+  popup.style.top = Math.max(top + 6, Math.min(y, bottom - popup.offsetHeight - 6)) + "px";
+}
+
+function closePopup(name) { $(name).hidden = true; }
+
+function openPhaseMenu(event, target) {
+  event.preventDefault();
+  const { order, phase } = target;
+  const menu = $("menu");
+  const item = (label, callback, style) => action(label, () => {
+    closePopup("menu");
+    callback();
+  }, style);
+  menu.replaceChildren(el("p", order.title + " · " + phase.name + " · " + zhDate(phase.date), "menu-title"),
+    item("编辑节点…", () => openCustomPhase(order, phase.date, target)),
+    item(phase.done ? "标为未完成" : "标为已完成", () => updatePhase(target, { done: !phase.done }, {
+      feedback: phase.done ? "已标为未完成" : "节点已完成",
+    })),
+    item("删除节点…", () => showMessage("删除节点", [
+      [order.title + " · " + phase.name + " · " + zhDate(phase.date)]
+    ], () => updatePhase(target, {}, { remove: true, feedback: "节点已删除" }), "删除节点"), "delete-action"),
+    el("p", phaseShortcutLabel() + "拖动可改日期", "menu-title")
+  );
+  placePopup(menu, null, event.clientX, event.clientY);
+}
+
+async function updatePhase({ order, index, phase }, changes, options = {}) {
+  const { select, feedback, dialog = false, remove = false } = options;
+  try {
+    const expected = { name: phase.name, date: phase.date, done: Boolean(phase.done) };
+    const saved = await rpc("phase_update", { id: order.id, index, expected, changes, remove });
+    if (dialog) $("custom-phase").close();
+    if (select) {
+      selected = saved.date;
+      if (!weeksFor(month).some((week) => week.includes(selected))) month = firstOfMonth(selected);
+    }
+    await refresh();
+    notify(feedback || "节点已保存");
+  } catch (error) {
+    if (dialog) phaseFormError(error.message);
+    else notify(error.message);
+  }
+}
+
+function openMenu(event, day, order) {
+  event.preventDefault();
+  const menu = $("menu");
+  menu.replaceChildren();
+  const option = (label, callback, style, color) => {
+    const item = action(label, () => {
+      closePopup("menu");
+      callback();
+    }, style);
+    if (color) {
+      const dot = el("i", undefined, "menu-node-dot");
+      dot.style.background = color;
+      dot.setAttribute("aria-hidden", "true");
+      item.prepend(dot);
+    }
+    menu.append(item);
+  };
+  if (order) {
+    option("编辑订单", () => editOrder(order));
+    if (!order.done) option("选择制作开始日", () => pickStartFor(order));
+    if (day) {
+      menu.append(el("p", zhDate(day) + "的制作节点", "menu-title"));
+      for (const name of [...phaseDefaults, ...state.recent_phases]) {
+        option("设为" + name, () => savePhase(order, day, name), undefined, phaseColor(name));
+      }
+      option("设置自定义节点…", () => openCustomPhase(order, day), undefined, phaseColor("@custom"));
+    }
+    if (order.client) option("设置单主颜色…", () => colorPopup(order, event.clientX, event.clientY));
+    if (order.link) option("打开订单链接", () => rpc("open_order", { id: order.id }).catch((error) => notify(error.message)));
+    option("删除订单…", () => {
+      showMessage("删除订单", [[order.title + " 将移到「订单 → 已删除」，可随时恢复。"]],
+                  () => deleteOrder(order, true), "删除订单");
+    }, "delete-action");
+  }
+  if (day) {
+    option("新建订单 · 截稿为这天", () => editOrder(null, { deadline: day }));
+    option("新建订单 · 从这天开始制作", () => editOrder(null, { start: day }));
+  } else if (!order) option("新建订单", () => editOrder());
+  placePopup(menu, null, event.clientX, event.clientY);
+}
+
+async function deleteOrder(order, enabled) {
+  try {
+    await rpc("deleted", { id: order.id, enabled });
+    await refresh();
+    notify(enabled ? "已移到「已删除」" : "订单已恢复");
+  } catch (error) { notify(error.message); }
+}
+
+async function savePhase(order, day, name, dialog = false) {
+  try {
+    await rpc("phase", { id: order.id, date: day, name });
+    if (dialog) $("custom-phase").close();
+    selected = day;
+    await refresh();
+    notify("已设置 " + name + " · " + zhDate(day));
+  } catch (error) {
+    if (dialog) phaseFormError(error.message);
+    else notify(error.message);
+  }
+}
+
+function phaseFormError(message) {
+  $("custom-phase-error").hidden = false;
+  $("custom-phase-error").textContent = message;
+}
+
+function openCustomPhase(order, day, existing = null) {
+  customTarget = { order, existing };
+  $("custom-phase-title").textContent = existing ? "编辑节点" : "自定义节点";
+  $("custom-phase-submit").textContent = existing ? "保存节点" : "设置节点";
+  $("custom-phase-context").textContent = order.title;
+  $("custom-phase-name").value = existing?.phase.name || "";
+  $("custom-phase-date").value = zhDate(day);
+  $("custom-phase-error").hidden = true;
+  $("custom-phase").showModal();
+  $("custom-phase-name").focus();
+}
+
+function colorPopup(order, x, y) {
+  const owner = order ? null : $("editor");
+  const client = order?.client || $("order-form").elements.client.value.trim();
+  if (!client) { showFormError("请先填写单主昵称。"); return; }
+  const popup = $("menu");
+  popup.replaceChildren(el("p", client + " 的排期颜色", "menu-title"));
+  const options = el("div", undefined, "color-choice");
+  const choose = (color) => {
+    closePopup("menu");
+    if (order) rpc("color", { client, color }).then(() => refresh()).catch((error) => notify(error.message));
+    else {
+      draftColor = color;
+      updateSwatch();
+    }
+  };
+  palette.forEach((color, index) => {
+    const choice = action("", () => choose(color));
+    choice.setAttribute("aria-label", ["雾蓝", "浅苔绿", "烟粉", "麦芽", "灰紫", "浅青"][index]);
+    choice.style.setProperty("--swatch", color);
+    options.append(choice);
+  });
+  const custom = el("input");
+  custom.type = "color";
+  custom.value = order ? clientColor(order) : draftColor || clientColor({ client });
+  custom.addEventListener("change", () => choose(custom.value));
+  const label = el("label", "自选颜色", "color-label");
+  label.append(custom);
+  popup.append(options, label);
+  placePopup(popup, owner, x, y);
+}
+
+function updateSwatch() {
+  $("editor-colors").querySelector(".swatch")
+    .style.setProperty("--swatch", draftColor || clientColor({ client: $("order-form").elements.client.value }));
+}
+
+function dateEntry(input) {
+  const raw = input.value.trim().normalize("NFKC");
+  const parts = raw.match(/^(\d{4})(?:年|[-/.])(\d{1,2})(?:月|[-/.])(\d{1,2})日?$/u);
+  if (!parts) return null;
+  const value = [parts[1], parts[2].padStart(2, "0"), parts[3].padStart(2, "0")].join("-");
+  const candidate = dateAt(value);
+  return Number.isFinite(candidate.valueOf()) && iso(candidate) === value ? value : null;
+}
+
+function openPicker(input) {
+  if (pickerInput === input && !$("date-picker").hidden) { closePopup("date-picker"); return; }
+  pickerInput = input;
+  pickerMonth = firstOfMonth(dateEntry(input) || selected || state.today);
+  drawPicker();
+}
+
+function drawPicker() {
+  const owner = pickerInput.closest("dialog");
+  const popup = $("date-picker");
+  const nav = el("div", undefined, "picker-head");
+  const previous = action("‹", () => { pickerMonth = monthAt(pickerMonth, -1); drawPicker(); }, "small");
+  previous.setAttribute("aria-label", "日期选择器上个月");
+  const next = action("›", () => { pickerMonth = monthAt(pickerMonth, 1); drawPicker(); }, "small");
+  next.setAttribute("aria-label", "日期选择器下个月");
+  nav.append(previous, el("strong", zhMonth(pickerMonth)), next);
+  const grid = el("div", undefined, "picker-grid");
+  for (const week of "一二三四五六日") grid.append(el("span", week));
+  const chosen = dateEntry(pickerInput);
+  const pick = (value) => {
+    pickerInput.value = zhDate(value);
+    pickerInput.focus();
+    closePopup("date-picker");
+  };
+  for (const week of weeksFor(pickerMonth)) {
+    for (const value of week) {
+      const day = action(String(Number(value.slice(8))), () => pick(value));
+      day.setAttribute("aria-label", "选 " + zhDate(value));
+      if (value === chosen) day.classList.add("selected");
+      if (firstOfMonth(value) !== pickerMonth) day.classList.add("outside");
+      grid.append(day);
+    }
+  }
+  const footer = el("div", undefined, "picker-footer");
+  footer.append(action("今天", () => pick(state.today), "small"), action("清空", () => pick(""), "small"));
+  popup.replaceChildren(nav, grid, footer);
+  const target = pickerInput.getBoundingClientRect();
+  placePopup(popup, owner, target.left, target.bottom + 4);
+  if (popup.getBoundingClientRect().top < target.bottom && target.top - popup.offsetHeight > owner.getBoundingClientRect().top) {
+    placePopup(popup, owner, target.left, target.top - popup.offsetHeight - 4);
+  }
+}
+
+function addPhase(phase, fixed = false) {
+  const row = el("div", undefined, "phase-row");
+  const name = el("input");
+  name.placeholder = "节点名称";
+  name.value = phase.name || "";
+  name.setAttribute("aria-label", "节点名称");
+  name.readOnly = fixed;
+  const wrapper = el("span", undefined, "date-field");
+  const date = el("input");
+  date.placeholder = "年/月/日";
+  date.value = zhDate(phase.date);
+  date.setAttribute("aria-label", (phase.name || "自定义节点") + "日期");
+  wrapper.append(date, action("选日期", () => openPicker(date), "small date-open"));
+  const status = el("label", undefined, "check");
+  const done = el("input");
+  done.type = "checkbox";
+  done.checked = Boolean(phase.done);
+  status.append(done, document.createTextNode("完成"));
+  row.append(name, wrapper, status);
+  if (!fixed) row.append(action("移除", () => row.remove(), "quiet small remove-phase"));
+  $("phase-rows").append(row);
+}
+
+function showFormError(message) {
+  const error = $("form-error");
+  error.textContent = message;
+  error.hidden = !message;
+}
+
+function editOrder(order = null, defaults = {}, focusField = "title") {
+  if ($("editor").open) return;
+  clearTimeout(orderClickTimer);
+  startOrderId = null;
+  markStartOrder();
+  hideOrderNote();
+  currentOrder = order;
+  draftColor = null;
+  draftDateConfirmed = null;
+  $("editor-title").textContent = order ? "编辑订单" : "新建订单";
+  $("history").hidden = !order;
+  $("deadline-change").hidden = true;
+  $("save-order").textContent = "保存排单";
+  showFormError("");
+  const form = $("order-form");
+  form.reset();
+  for (const input of form.querySelectorAll("input[name], textarea[name]")) {
+    const value = order?.[input.name] ?? defaults[input.name] ?? "";
+    if (input.type === "checkbox") input.checked = Boolean(value);
+    else input.value = ["deadline", "start", "end"].includes(input.name) ? zhDate(value) : value;
+  }
+  const phases = [...(order?.phases || [])];
+  $("phase-rows").replaceChildren();
+  for (const name of phaseDefaults) {
+    const index = phases.findIndex((phase) => phase.name === name);
+    addPhase(index < 0 ? { name } : phases.splice(index, 1)[0], true);
+  }
+  phases.forEach((phase) => addPhase(phase));
+  updateSwatch();
+  $("editor").showModal();
+  form.elements[focusField].focus();
+}
+
+$("order-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  showFormError("");
+  const form = $("order-form");
+  const values = Object.fromEntries(new FormData(form));
+  values.done = form.elements.done.checked;
+  values.paid = form.elements.paid.checked;
+  if (currentOrder) values.id = currentOrder.id;
+  values.color = draftColor;
+  values.phases = Array.from($("phase-rows").children).map((row) => {
+    const [name, date, done] = row.querySelectorAll("input");
+    return { name: name.value, date: date.value, done: done.checked };
+  });
+  values.confirm_deadline = draftDateConfirmed === values.deadline;
+  $("save-order").disabled = true;
+  try {
+    const result = await rpc("save", values);
+    if (result.confirm) {
+      draftDateConfirmed = values.deadline;
+      const box = $("deadline-change");
+      box.textContent = "正式截稿 " + (zhDate(result.before) || "未填写") + " → " + (zhDate(result.after) || "未填写") + "。请确认这次改动。";
+      box.hidden = false;
+      box.scrollIntoView({ block: "nearest" });
+      $("save-order").textContent = "确认并保存";
+    } else {
+      $("editor").close();
+      await refresh();
+      notify("排单已保存");
+    }
+  } catch (error) { showFormError(error.message); }
+  finally { $("save-order").disabled = false; }
+});
+$("order-form").elements.deadline.addEventListener("input", () => {
+  draftDateConfirmed = null;
+  $("deadline-change").hidden = true;
+  $("save-order").textContent = "保存排单";
+});
+$("order-form").elements.client.addEventListener("input", () => { draftColor = null; updateSwatch(); });
+for (const button of document.querySelectorAll(".form-grid .date-open")) {
+  button.addEventListener("click", () => openPicker(button.parentElement.querySelector("input")));
+}
+$("editor-colors").addEventListener("click", () => {
+  const box = $("editor-colors").getBoundingClientRect();
+  colorPopup(null, box.left, box.bottom + 4);
+});
+$("editor").addEventListener("close", () => {
+  for (const id of ["menu", "date-picker"]) {
+    closePopup(id);
+    document.body.append($(id));
+  }
+  updateAlerts();
+});
+$("add-phase").addEventListener("click", () => addPhase({}));
+$("history").addEventListener("click", async () => {
+  try {
+    const history = await rpc("history", { id: currentOrder.id });
+    showMessage("正式截稿历史", history.length ? history.map(([stamp, from, to]) => [
+      stamp.slice(0, 16).replace("T", " ") + "　" + (zhDate(from) || "未填写") + " → " + (zhDate(to) || "未填写")
+    ]) : [["暂无记录"]]);
+  } catch (error) { showFormError(error.message); }
+});
+
+function fillSettings() {
+  $("offsets").replaceChildren();
+  state.settings.reminders.forEach(addOffset);
+  $("pref-popup").checked = state.settings.popup;
+  $("pref-startup").checked = state.settings.startup;
+  $("pref-capacity").value = state.settings.capacity;
+  fillPhaseShortcut();
+}
+
+function fillPhaseShortcut() {
+  const { button, modifiers } = state.settings.phase_shortcut;
+  $("phase-pointer-button").value = String(button);
+  for (const input of $("phase-shortcut-form").querySelectorAll("input[type=checkbox]")) {
+    input.checked = modifiers.includes(input.value);
+  }
+}
+
+function activeThemeKey() { return appearance.mode + ":" + appearance.preset; }
+
+function applyAppearance() {
+  const root = document.documentElement;
+  const fallback = themeColors(appearance.preset, appearance.mode);
+  const selectedColors = appearance.overrides[activeThemeKey()] || {};
+  root.dataset.mode = appearance.mode;
+  root.dataset.preset = appearance.preset;
+  for (const [name, value] of Object.entries(fallback)) {
+    root.style.setProperty("--" + name, validColor(selectedColors[name]) ? selectedColors[name] : value);
+  }
+}
+
+function saveAppearance() {
+  const payload = structuredClone(appearance);
+  themeQueue = themeQueue.then(() => rpc("appearance", payload)).catch((error) => notify(error.message));
+  return themeQueue;
+}
+
+function renderAppearance() {
+  for (const button of document.querySelectorAll("[data-mode]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === appearance.mode));
+  }
+  const presets = $("theme-presets");
+  presets.replaceChildren();
+  for (const [key, preset] of Object.entries(themePresets)) {
+    const button = action("", () => {
+      appearance.preset = key;
+      applyAppearance();
+      renderAppearance();
+      saveAppearance();
+    }, "preset-option");
+    button.setAttribute("aria-pressed", String(appearance.preset === key));
+    const swatches = el("span", undefined, "theme-swatches");
+    for (const color of preset.samples) {
+      const sample = el("i");
+      sample.style.setProperty("--sample", color);
+      swatches.append(sample);
+    }
+    button.append(swatches, document.createTextNode(preset.label));
+    presets.append(button);
+  }
+  const controls = $("theme-colors");
+  controls.replaceChildren();
+  const key = activeThemeKey();
+  const values = { ...themeColors(appearance.preset, appearance.mode), ...appearance.overrides[key] };
+  for (const [family, roles] of themeGroups) {
+    const group = el("div", undefined, "theme-color-group");
+    group.append(el("h3", family));
+    const grid = el("div", undefined, "theme-color-grid");
+    for (const [name, title] of roles) {
+      const label = el("label", title, "theme-color");
+      const picker = el("input");
+      picker.type = "color";
+      picker.value = values[name];
+      picker.dataset.colorRole = name;
+      picker.addEventListener("input", () => {
+        (appearance.overrides[key] ||= {})[name] = picker.value;
+        applyAppearance();
+      });
+      picker.addEventListener("change", () => {
+        (appearance.overrides[key] ||= {})[name] = picker.value;
+        applyAppearance();
+        saveAppearance();
+      });
+      label.append(picker);
+      grid.append(label);
+    }
+    group.append(grid);
+    controls.append(group);
+  }
+}
+
+function renderPhaseColors() {
+  const customNames = new Map();
+  for (const name of [...state.recent_phases, ...state.orders.flatMap((order) => order.phases.map((phase) => phase.name))]) {
+    const key = phaseKey(name);
+    if (!Object.hasOwn(defaultPhaseColors, key)) customNames.set(key, name);
+  }
+  const roles = [...phaseDefaults.map((name) => [name, name]), ["@custom", "其他自定义节点"], ...customNames];
+  const signature = JSON.stringify([roles, state.phase_colors]);
+  if (signature === phaseSettingsSignature) return;
+  phaseSettingsSignature = signature;
+  const list = $("phase-color-list");
+  list.replaceChildren();
+  for (const [key, name] of roles) {
+    const row = el("div", undefined, "phase-color-setting");
+    const label = el("label", name, "theme-color");
+    const picker = el("input");
+    picker.type = "color";
+    picker.value = phaseColor(key);
+    picker.dataset.phaseColor = key;
+    picker.addEventListener("change", () => updatePhaseColor(key, picker.value, picker));
+    label.append(picker);
+    const reset = action("恢复", () => updatePhaseColor(key, null, picker), "quiet small");
+    reset.setAttribute("aria-label", "恢复" + name + "颜色");
+    reset.disabled = !state.phase_colors?.[key];
+    row.append(label, reset);
+    list.append(row);
+  }
+}
+
+async function updatePhaseColor(key, color, picker) {
+  try {
+    await rpc("phase_color", { key, color });
+    await refresh();
+  } catch (error) {
+    picker.value = phaseColor(key);
+    notify(error.message);
+  }
+}
+
+function addOffset(value = 7) {
+  const row = el("div", undefined, "offset");
+  const range = el("input"), number = el("input");
+  range.type = "range";
+  number.type = "number";
+  for (const input of [range, number]) {
+    input.min = "0";
+    input.max = "365";
+    input.value = value;
+    input.setAttribute("aria-label", "提前天数");
+  }
+  range.addEventListener("input", () => { number.value = range.value; });
+  number.addEventListener("input", () => { range.value = number.value; });
+  row.append(range, number, action("移除", () => row.remove(), "small"));
+  $("offsets").append(row);
+}
+
+$("settings-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const reminders = Array.from($("offsets").querySelectorAll('input[type="number"]')).map((input) => input.valueAsNumber);
+    if (reminders.some((value) => !Number.isInteger(value))) throw new Error("请填写每一档提醒天数。");
+    await rpc("settings", {
+      reminders, capacity: $("pref-capacity").value,
+      popup: $("pref-popup").checked,
+    });
+    await refresh();
+    fillSettings();
+    notify("设置已保存");
+  } catch (error) { notify(error.message); }
+});
+
+function showMessage(title, content, acknowledge = null, label = "已查看") {
+  if ($("message").open) return false;
+  $("message-title").textContent = title;
+  $("message-ok").textContent = label;
+  $("message-ok").classList.toggle("critical", label.startsWith("删除"));
+  $("message-cancel").hidden = label === "已查看";
+  messageAction = acknowledge;
+  $("message-body").replaceChildren(...content.map(([text, type]) => el("p", text, "alert-row" + (type ? " warning" : ""))));
+  $("message").showModal();
+  return true;
+}
+
+function updateAlerts() {
+  if (!state?.settings.popup || $("editor").open || $("message").open || $("custom-phase").open) return;
+  const known = new Set([...state.seen, ...shownReminders]);
+  const next = state.reminders.filter((entry) => !known.has(entry[1]));
+  if (!next.length) return;
+  if (showMessage("正式截稿提醒", next.map((entry) => [entry[2]]), () => rememberAlerts(next))) {
+    next.forEach((entry) => shownReminders.add(entry[1]));
+  }
+}
+
+async function rememberAlerts(items) {
+  try {
+    await rpc("seen", { keys: items.map((entry) => entry[1]) });
+    await refresh({ recalc: false });
+  } catch (error) { notify(error.message); }
+}
+
+$("alerts").addEventListener("click", () => {
+  const items = [...state.reminders.map((entry) => [entry[2]]), ...state.warnings.map((entry) => [entry[1], true])];
+  showMessage("提醒与预警", items.length ? items : [["目前没有提醒。"]], () => rememberAlerts(state.reminders));
+});
+$("message-ok").addEventListener("click", () => {
+  const done = messageAction;
+  $("message").close();
+  if (done) done();
+  else updateAlerts();
+});
+$("preview-alert").addEventListener("click", () => {
+  const offsets = state.settings.reminders.filter((value) => value > 0);
+  const advance = offsets.length ? Math.min(...offsets) : 0;
+  showMessage("正式截稿提醒 · 试播", [["演示订单 · " + zhDate(days(state.today, advance)) + (advance ? " · 还剩 " + advance + " 天" : " · 今天到期")]]);
+});
+$("add-offset").addEventListener("click", () => addOffset());
+$("pref-startup").addEventListener("change", async () => {
+  const control = $("pref-startup");
+  control.disabled = true;
+  try {
+    state.settings.startup = await rpc("startup", { enabled: control.checked });
+    control.checked = state.settings.startup;
+    notify(control.checked ? "已开启开机自启" : "已关闭开机自启");
+  } catch (error) {
+    control.checked = state.settings.startup;
+    notify(error.message);
+  } finally { control.disabled = false; }
+});
+for (const button of document.querySelectorAll("[data-mode]")) {
+  button.addEventListener("click", () => {
+    appearance.mode = button.dataset.mode;
+    applyAppearance();
+    renderAppearance();
+    saveAppearance();
+  });
+}
+$("theme-reset").addEventListener("click", () => {
+  delete appearance.overrides[activeThemeKey()];
+  applyAppearance();
+  renderAppearance();
+  saveAppearance();
+});
+$("trash").addEventListener("click", () => {
+  trashView = !trashView;
+  $("trash").setAttribute("aria-pressed", String(trashView));
+  $("trash").textContent = trashView ? "返回订单" : "已删除";
+  $("include-done").disabled = trashView;
+  renderTables();
+});
+$("progress-toggle").addEventListener("click", () => setProgress({ expanded: !progress.expanded }));
+$("progress-collapse").addEventListener("click", () => setProgress({ expanded: false }));
+for (const button of document.querySelectorAll("[data-progress-view]")) {
+  button.addEventListener("click", () => setProgress({ tab: button.dataset.progressView }));
+}
+$("custom-phase-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = $("custom-phase-form").querySelector('[type=submit]');
+  submit.disabled = true;
+  $("custom-phase-error").hidden = true;
+  try {
+    const name = $("custom-phase-name").value;
+    const date = $("custom-phase-date").value;
+    if (customTarget.existing) {
+      await updatePhase(customTarget.existing, { name, date }, { dialog: true, select: true });
+    } else {
+      const normalized = dateEntry($("custom-phase-date"));
+      if (!normalized) { phaseFormError("请填写正确的完整年月日。"); return; }
+      await savePhase(customTarget.order, normalized, name, true);
+    }
+  }
+  finally { submit.disabled = false; }
+});
+$("custom-phase-picker").addEventListener("click", () => openPicker($("custom-phase-date")));
+$("custom-phase").addEventListener("close", () => closePopup("date-picker"));
+$("phase-shortcut-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = Number($("phase-pointer-button").value);
+  const modifiers = Array.from(form.querySelectorAll("input:checked")).map((input) => input.value);
+  try {
+    const saved = await rpc("phase_shortcut", { button, modifiers });
+    state.settings.phase_shortcut = saved;
+    renderMonth();
+    notify("节点拖动快捷键已保存");
+  } catch (error) { notify(error.message); }
+});
+for (const button of document.querySelectorAll("[data-window]")) {
+  button.addEventListener("click", () => rpc("window", { mode: button.dataset.window }).catch((error) => notify(error.message)));
+}
+$("titlebar").addEventListener("dblclick", (event) => {
+  if (event.target === $("titlebar")) rpc("window", { mode: "maximize" }).catch((error) => notify(error.message));
+});
+let titlePress = null;
+$("titlebar").addEventListener("pointerdown", (event) => {
+  if (event.target === $("titlebar") && event.button === 0) {
+    titlePress = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  }
+});
+window.addEventListener("pointermove", (event) => {
+  if (!titlePress || event.pointerId !== titlePress.id || !(event.buttons & 1)) return;
+  if (Math.hypot(event.clientX - titlePress.x, event.clientY - titlePress.y) < 4) return;
+  titlePress = null;
+  rpc("window", { mode: "drag" }).catch((error) => notify(error.message));
+});
+for (const type of ["pointerup", "pointercancel", "blur"]) {
+  window.addEventListener(type, () => { titlePress = null; });
+}
+$("pin").addEventListener("click", async () => {
+  try { await rpc("pin", { enabled: !state.settings.pin }); await refresh({ recalc: false }); }
+  catch (error) { notify(error.message); }
+});
+$("new-order").addEventListener("click", () => editOrder());
+$("add-on-day").addEventListener("click", () => editOrder(null, { deadline: selected }));
+$("prev").addEventListener("click", () => moveMonth(-1));
+$("next").addEventListener("click", () => moveMonth(1));
+$("today").addEventListener("click", () => { month = firstOfMonth(state.today); selectDay(state.today); renderMonth(); });
+$("only-done").addEventListener("change", renderTables);
+$("include-done").addEventListener("change", renderTables);
+for (const control of document.querySelectorAll("[data-tab]")) {
+  control.addEventListener("click", () => {
+    for (const tab of document.querySelectorAll("[data-tab]")) {
+      const active = tab === control;
+      if (active) tab.setAttribute("aria-current", "page"); else tab.removeAttribute("aria-current");
+      $("page-" + tab.dataset.tab).hidden = !active;
+    }
+    $("progress-toggle").hidden = control.dataset.tab !== "calendar";
+  });
+}
+for (const button of document.querySelectorAll("[data-close]")) {
+  button.addEventListener("click", () => $(button.dataset.close).close());
+}
+document.addEventListener("pointerdown", (event) => {
+  if (!event.target.closest("#menu,#editor-colors")) closePopup("menu");
+  if (!event.target.closest("#date-picker,.date-open")) closePopup("date-picker");
+});
+document.addEventListener("keydown", async (event) => {
+  const key = event.key.toLowerCase();
+  if (event.ctrlKey && !event.altKey && (key === "z" || (key === "y" && !event.shiftKey))) {
+    if (event.target.closest?.("input,textarea,select,[contenteditable]") || document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    if (event.repeat || updating || gesture || !state) return;
+    clearTimeout(orderClickTimer);
+    updating = true;
+    try {
+      const redo = key === "y" || event.shiftKey;
+      const label = redo ? "重做" : "撤销";
+      const title = await rpc(redo ? "redo_order" : "undo_order");
+      if (title === null) notify("没有可" + label + "的订单编辑");
+      else {
+        startOrderId = null;
+        await refresh();
+        notify("已" + label + "「" + title + "」的编辑");
+      }
+    } catch (error) { notify(error.message); }
+    finally { updating = false; }
+    return;
+  }
+  if (event.key !== "Escape") return;
+  clearTimeout(orderClickTimer);
+  if (startOrderId != null) {
+    startOrderId = null;
+    markStartOrder();
+  }
+  if (!$("date-picker").hidden || !$("menu").hidden) {
+    event.preventDefault();
+    closePopup("date-picker");
+    closePopup("menu");
+  }
+});
+
+async function boot() {
+  try {
+    await refresh();
+    fillSettings();
+    setInterval(() => {
+      if (!gesture && !updating) refresh().catch((error) => notify(error.message));
+    }, 60000);
+  } catch (error) { notify(error.message); }
+}
+if (window.pywebview?.api) boot(); else window.addEventListener("pywebviewready", boot, { once: true });
