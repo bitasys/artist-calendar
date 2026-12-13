@@ -1,4 +1,6 @@
 import argparse
+import colorsys
+import random
 import re
 import sqlite3
 import threading
@@ -15,6 +17,10 @@ import windows_host as host
 
 ROOT = Path(__file__).resolve().parent
 COLOR = re.compile(r"#[a-fA-F0-9]{6}")
+ORDER_COLORS = (
+    "#8bbce7", "#90b684", "#e78fa9", "#e6b26e", "#b39ae8", "#6fb9b8",
+    "#e78f72", "#78a5e2", "#b8bf67", "#d192cb", "#7e8bd6", "#e1c26f",
+)
 PRESETS = {"ivory", "rose", "moss", "mist", "orchid"}
 MODES = {"day", "night"}
 COLOR_KEYS = set("""
@@ -64,6 +70,32 @@ def set_phase_dates(phase, start, end=None):
         phase.pop("end", None)
 
 
+def hue_color(hue, lightness):
+    rgb = colorsys.hls_to_rgb(hue, lightness, 0.54)
+    return "#" + "".join(f"{round(channel * 255):02x}" for channel in rgb)
+
+
+def order_color(order, legacy_colors):
+    saved = order.get("color") or legacy_colors.get(order.get("client", "").strip().casefold())
+    if isinstance(saved, str) and COLOR.fullmatch(saved):
+        return saved.lower()
+    index = order["id"] - 1
+    if 0 <= index < len(ORDER_COLORS):
+        return ORDER_COLORS[index]
+    return hue_color((index * 0.618033988749895) % 1, 0.65)
+
+
+def new_order_color(store, legacy_colors):
+    used = {order_color(order, legacy_colors) for deleted in (False, True) for order in store.orders(deleted=deleted)}
+    available = [color for color in ORDER_COLORS if color not in used]
+    if available:
+        return random.choice(available)
+    while True:
+        color = hue_color(random.random(), random.uniform(0.56, 0.76))
+        if color not in used:
+            return color
+
+
 class CalendarAPI:
     def __init__(self, path):
         self._path = path
@@ -94,13 +126,16 @@ class CalendarAPI:
     @staticmethod
     def _snapshot(store, _payload):
         orders = store.orders()
+        legacy_colors = store.settings("colors", {})
+        for order in orders:
+            order["color"] = order_color(order, legacy_colors)
         offsets = store.settings("reminders", data.DEFAULT_REMINDERS)
         capacity = store.settings("capacity", "")
         near = min((offset for offset in offsets if offset > 0), default=7)
         today = data.today()
         return {
             "orders": orders, "deleted": store.orders(deleted=True),
-            "colors": store.settings("colors", {}), "today": today.isoformat(),
+            "today": today.isoformat(),
             "recent_phases": recent_phase_names(store, ()),
             "phase_colors": phase_colors(store),
             "settings": {
@@ -141,17 +176,19 @@ class CalendarAPI:
         data.validate_order(values)
         if previous and previous["deadline"] != values["deadline"] and not payload.get("confirm_deadline"):
             return {"confirm": True, "before": previous["deadline"], "after": values["deadline"]}
-        color = payload.get("color")
-        if color and (not COLOR.fullmatch(color) or not values["client"]):
-            raise ValueError("请先填写单主，再设置排期颜色。")
+        color = payload.get("color") or None
+        if color is not None and (not isinstance(color, str) or not COLOR.fullmatch(color)):
+            raise ValueError("请选择有效的订单颜色。")
+        legacy_colors = store.settings("colors", {})
+        if color:
+            values["color"] = color.lower()
+        elif previous:
+            values["color"] = order_color(previous, legacy_colors)
+        else:
+            values["color"] = new_order_color(store, legacy_colors)
         old_names = {phase_key(item["name"]) for item in (previous or {}).get("phases", [])}
         recent = recent_phase_names(store, (item["name"] for item in values["phases"] if phase_key(item["name"]) not in old_names))
-        extra = {"recent_phases": recent}
-        if color:
-            colors = store.settings("colors", {})
-            colors[values["client"].strip().casefold()] = color
-            extra["colors"] = colors
-        saved_id = store.save_order(values, order_id, settings=extra)
+        saved_id = store.save_order(values, order_id, settings={"recent_phases": recent})
         return {"id": saved_id}
 
     @staticmethod
@@ -333,13 +370,12 @@ class CalendarAPI:
 
     @staticmethod
     def _color(store, payload):
-        key = str(payload.get("client") or "").strip().casefold()
+        order = find_order(store, payload.get("id"))
         color = payload.get("color") or ""
-        if not key or not COLOR.fullmatch(color):
-            raise ValueError("需要单主和有效颜色。")
-        colors = store.settings("colors", {})
-        colors[key] = color
-        store.put("colors", colors)
+        if not isinstance(color, str) or not COLOR.fullmatch(color):
+            raise ValueError("请选择有效的订单颜色。")
+        order["color"] = color.lower()
+        store.save_order(order, order["id"])
 
     @staticmethod
     def _settings(store, payload):

@@ -210,14 +210,6 @@ async function refresh({ recalc = true } = {}) {
   updateAlerts();
 }
 
-function clientColor(order) {
-  const client = order.client.trim().toLowerCase();
-  const saved = state.colors[client];
-  if (validColor(saved)) return saved;
-  const sum = Array.from(client).reduce((hash, char) => hash + char.codePointAt(0), 0);
-  return palette[sum % palette.length];
-}
-
 function phaseColor(name) {
   const key = phaseKey(name);
   const saved = state.phase_colors?.[key];
@@ -308,7 +300,7 @@ function drawOrderBar(week, { order, left, right, lane, span, phases }, deadline
   if (!span) bar.classList.add("detached-node");
   bar.style.gridColumn = (left + 1) + " / " + (right + 2);
   bar.style.gridRow = String(lane + 2 + deadlineRows);
-  bar.style.setProperty("--work-color", clientColor(order));
+  bar.style.setProperty("--work-color", order.color);
   bar.setAttribute("aria-label", [order.title, span?.map(zhDate).join(" 至 "),
     order.deadline && "正式截稿 " + zhDate(order.deadline)].filter(Boolean).join(" · "));
   const start = el("span", undefined, "handle");
@@ -826,7 +818,7 @@ function openMenu(event, day, order) {
       }
       option("设置自定义节点…", () => openCustomPhase(order, day), undefined, phaseColor("@custom"));
     }
-    if (order.client) option("设置单主颜色…", () => colorPopup(order, event.clientX, event.clientY));
+    option("设置订单颜色…", () => colorPopup(order, event.clientX, event.clientY));
     if (order.link) option("打开订单链接", () => rpc("open_order", { id: order.id }).catch((error) => notify(error.message)));
     option("删除订单…", () => {
       showMessage("删除订单", [[order.title + " 将移到「订单 → 已删除」，可随时恢复。"]],
@@ -881,14 +873,12 @@ function openCustomPhase(order, day, existing = null) {
 
 function colorPopup(order, x, y) {
   const owner = order ? null : $("editor");
-  const client = order?.client || $("order-form").elements.client.value.trim();
-  if (!client) { showFormError("请先填写单主昵称。"); return; }
   const popup = $("menu");
-  popup.replaceChildren(el("p", client + " 的排期颜色", "menu-title"));
+  popup.replaceChildren(el("p", "订单颜色", "menu-title"));
   const options = el("div", undefined, "color-choice");
   const choose = (color) => {
     closePopup("menu");
-    if (order) rpc("color", { client, color }).then(() => refresh()).catch((error) => notify(error.message));
+    if (order) rpc("color", { id: order.id, color }).then(() => refresh()).catch((error) => notify(error.message));
     else {
       draftColor = color;
       updateSwatch();
@@ -902,17 +892,17 @@ function colorPopup(order, x, y) {
   });
   const custom = el("input");
   custom.type = "color";
-  custom.value = order ? clientColor(order) : draftColor || clientColor({ client });
+  custom.value = order?.color || draftColor || currentOrder?.color || palette[0];
   custom.addEventListener("change", () => choose(custom.value));
   const label = el("label", "自选颜色", "color-label");
   label.append(custom);
-  popup.append(options, label, el("p", "色条随日夜主题调整明暗", "menu-title"));
+  popup.append(options, label, el("p", !order && !currentOrder ? "新建订单保存时自动分配颜色" : "色条随日夜主题调整明暗", "menu-title"));
   placePopup(popup, owner, x, y);
 }
 
 function updateSwatch() {
   $("editor-colors").querySelector(".swatch")
-    .style.setProperty("--swatch", draftColor || clientColor({ client: $("order-form").elements.client.value }));
+    .style.setProperty("--swatch", draftColor || currentOrder?.color || "var(--line)");
 }
 
 function dateEntry(input) {
@@ -1081,7 +1071,6 @@ $("order-form").elements.deadline.addEventListener("input", () => {
   $("deadline-change").hidden = true;
   $("save-order").textContent = "保存排单";
 });
-$("order-form").elements.client.addEventListener("input", () => { draftColor = null; updateSwatch(); });
 for (const button of document.querySelectorAll(".form-grid .date-open")) {
   button.addEventListener("click", () => openPicker(button.parentElement.querySelector("input")));
 }
