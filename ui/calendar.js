@@ -24,46 +24,81 @@ function hideOrderNote() {
   notePreview.hidden = true;
 }
 
-function addOrderNote(target, order, label = target) {
-  if (!order.note?.trim()) return;
-  const description = target.title || order.title;
-  target.removeAttribute("title");
-  const dot = el("span", undefined, "order-note-dot");
-  dot.setAttribute("aria-hidden", "true");
-  label.prepend(dot);
+function bindOrderPreview(target, order, { phase, label } = {}) {
+  target.dataset.orderPreview = "";
+  if (label && order.note?.trim()) {
+    const dot = el("span", undefined, "order-note-dot");
+    dot.setAttribute("aria-hidden", "true");
+    label.prepend(dot);
+  }
 
-  function preview(x, y) {
+  function preview(x) {
     hideOrderNote();
     noteTarget = target;
     noteTimer = setTimeout(() => {
       if (!target.isConnected) return;
-      notePreview.replaceChildren(el("div", description, "order-note-heading"), el("div", order.note, "order-note-text"));
+      const orderPanel = el("div", undefined, "hover-card order-hover");
+      orderPanel.append(el("div", order.title, "hover-title"),
+        el("div", "正式截稿日期：" + (zhDate(order.deadline) || "未填写"), "hover-detail"));
+      if (order.note?.trim()) orderPanel.append(el("div", order.note, "hover-note"));
+      notePreview.replaceChildren(orderPanel);
+      let nodePanel;
+      if (phase) {
+        nodePanel = el("div", undefined, "hover-card phase-hover");
+        nodePanel.append(el("div", phaseCountdown(phase), "hover-title"),
+          el("div", phaseDates(phase), "hover-detail"));
+        notePreview.append(nodePanel);
+      }
       notePreview.hidden = false;
-      const margin = 8, offset = 14;
-      const { width, height } = notePreview.getBoundingClientRect();
-      notePreview.style.left = Math.max(margin, Math.min(x + offset, window.innerWidth - width - margin)) + "px";
-      const below = y + offset;
-      notePreview.style.top = Math.max(margin, below + height <= window.innerHeight - margin ? below : y - height - offset) + "px";
+      placeHoverCards(target, x, orderPanel, nodePanel);
       target.setAttribute("aria-describedby", notePreview.id);
     }, 350);
   }
   function dismiss() {
     if (noteTarget === target) hideOrderNote();
   }
-  target.addEventListener("pointerenter", (event) => {
-    if (event.pointerType === "mouse") preview(event.clientX, event.clientY);
+  const owner = (element) => element?.closest?.("[data-order-preview]");
+  target.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "mouse" && owner(event.target) === target && owner(event.relatedTarget) !== target) {
+      preview(event.clientX);
+    }
   });
-  target.addEventListener("pointerleave", dismiss);
+  target.addEventListener("pointerout", (event) => {
+    if (owner(event.relatedTarget) !== target) dismiss();
+  });
   target.addEventListener("focus", () => {
     if (!target.matches(":focus-visible")) return;
-    const { left, bottom } = target.getBoundingClientRect();
-    preview(left, bottom);
+    const { left, width } = target.getBoundingClientRect();
+    preview(left + width / 2);
   });
   target.addEventListener("blur", dismiss);
 }
 
+function placeHoverCards(target, x, orderPanel, nodePanel) {
+  const gap = 6, margin = 8;
+  const viewport = document.documentElement;
+  const { top, bottom } = target.getBoundingClientRect();
+  const orderHeight = orderPanel.offsetHeight, nodeHeight = nodePanel?.offsetHeight || 0;
+  const total = orderHeight + (nodePanel ? gap + nodeHeight : 0);
+  const bottomLimit = viewport.clientHeight - margin;
+  let orderTop = top - gap - orderHeight;
+  let nodeTop = bottom + gap;
+  if (orderTop < margin || (nodePanel && nodeTop + nodeHeight > bottomLimit)) {
+    orderTop = bottom + gap + total <= bottomLimit ? bottom + gap : Math.max(margin, Math.min(top - gap, bottomLimit) - total);
+    nodeTop = orderTop + orderHeight + gap;
+  }
+  const place = (panel, y) => {
+    const width = panel.offsetWidth;
+    panel.style.left = Math.max(margin, Math.min(x - width / 2, viewport.clientWidth - width - margin)) + "px";
+    panel.style.top = y + "px";
+  };
+  place(orderPanel, orderTop);
+  if (nodePanel) place(nodePanel, nodeTop);
+}
+
 window.addEventListener("resize", hideOrderNote);
 window.addEventListener("scroll", hideOrderNote, true);
+document.addEventListener("pointerdown", hideOrderNote, true);
 document.addEventListener("contextmenu", hideOrderNote, true);
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") hideOrderNote(); });
 
@@ -79,13 +114,21 @@ const monthAt = (value, step) => {
 const zhDate = (value) => value ? value.slice(0, 4) + "年" + Number(value.slice(5, 7)) + "月" + Number(value.slice(8, 10)) + "日" : "";
 const zhMonth = (value) => value.slice(0, 4) + "年 " + Number(value.slice(5, 7)) + "月";
 const palette = ["#cfe1f0", "#d1e8de", "#f1dbe0", "#f2e4cd", "#dfdaed", "#d8e9ef"];
-const phaseDefaults = ["草稿", "线稿", "成图"];
-const defaultPhaseColors = { 草稿: "#efcb62", 线稿: "#8bbf99", 成图: "#b2a3df", "@custom": "#a9cadd" };
+const phaseDefaults = ["草稿", "线稿", "细化"];
+const defaultPhaseColors = { 草稿: "#efcb62", 线稿: "#8bbf99", 细化: "#b2a3df", "@custom": "#a9cadd" };
 const phaseKey = (name) => name.trim().normalize("NFKC").toLowerCase();
 const expense = (value) => value == null || value === "" ? "—" : "¥" + Number(value).toFixed(2);
 const validColor = (value) => typeof value === "string" && /^#[a-f0-9]{6}$/i.test(value);
 const byId = (id) => state.orders.find((order) => order.id === Number(id));
-const spanOf = (order) => order.start || order.end ? [order.start || order.end, order.end || order.start] : null;
+const spanOf = ({ start, end, deadline }) => start || end
+  ? [start || end, end || (deadline >= start ? deadline : start)]
+  : null;
+const phaseEnd = (phase) => phase.end || phase.date;
+const phaseOn = (phase, day) => phase.date <= day && day <= phaseEnd(phase);
+const phaseDates = (phase) => phase.end ? zhDate(phase.date) + " 至 " + zhDate(phase.end) : zhDate(phase.date);
+const dayDistance = (from, to) => Math.round((dateAt(to) - dateAt(from)) / 86400000);
+const orderBarHeight = 22;
+const phaseOverflowStep = 18;
 let state, month, selected, currentOrder, draftColor, draftDateConfirmed, gesture, pickerInput, pickerMonth, noticeTimer;
 let appearance, progress, themeQueue = Promise.resolve(), customTarget, trashView = false;
 let phaseSettingsSignature = "";
@@ -183,13 +226,11 @@ function phaseColor(name) {
     (validColor(generic) ? generic : defaultPhaseColors["@custom"]);
 }
 
-function colorInk(hex) {
-  const channels = hex.slice(1).match(/../g).map((part) => {
-    const value = parseInt(part, 16) / 255;
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  });
-  const luminance = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
-  return luminance > 0.179 ? "#211b17" : "#ffffff";
+function phaseCountdown(phase) {
+  const remaining = dayDistance(state.today, phaseEnd(phase));
+  const time = remaining > 0 ? remaining + "天" : remaining === 0 ? "今天" : "已过 " + -remaining + " 天";
+  const status = (phase.done ? " · 已完成" : "") + (phase.passed ? " · 已通过" : "");
+  return phase.name + " · " + time + status;
 }
 
 function weeksFor(value) {
@@ -208,34 +249,22 @@ function eventsOn(day) {
   const reminders = [], nodes = [], schedules = [];
   for (const order of state.orders) {
     if (order.deadline === day) reminders.push({ order, kind: "正式截稿", mark: "due" });
-    for (const phase of order.phases) {
-      if (phase.date === day) nodes.push({ order, kind: phase.name + (phase.done ? " ✓" : ""), mark: "phase", phase });
+    const dayPhases = order.phases.filter((phase) => phaseOn(phase, day));
+    for (const phase of dayPhases) {
+      nodes.push({ order, kind: phase.name + (phase.done ? " · 已完成" : "") +
+        (phase.passed ? " · 已通过 ✓" : ""), mark: "phase", phase });
     }
     const span = spanOf(order);
-    if (!order.done && span && span[0] <= day && day <= span[1]) schedules.push({ order, kind: "制作排期", mark: "work" });
+    if (!dayPhases.length && !order.done && span && span[0] <= day && day <= span[1]) {
+      schedules.push({ order, kind: "制作排期", mark: "work" });
+    }
   }
   return [...reminders, ...nodes, ...schedules];
 }
 
-function layoutWeek(week) {
+function stackRanges(entries) {
   const lanes = [];
-  return state.orders.flatMap((order) => {
-    if (order.done) return [];
-    const span = spanOf(order);
-    const phases = order.phases.filter((phase) => week.includes(phase.date));
-    const entries = [];
-    if (span && span[0] <= week[6] && span[1] >= week[0]) {
-      entries.push({ order, left: Math.max(0, week.indexOf(span[0])),
-        right: week.includes(span[1]) ? week.indexOf(span[1]) : 6, span,
-        phases: phases.filter((phase) => phase.date >= span[0] && phase.date <= span[1]) });
-    }
-    const outside = phases.filter((phase) => !span || phase.date < span[0] || phase.date > span[1]);
-    for (const day of new Set(outside.map((phase) => phase.date))) {
-      const index = week.indexOf(day);
-      entries.push({ order, left: index, right: index, span: null, phases: outside.filter((phase) => phase.date === day) });
-    }
-    return entries;
-  }).sort((a, b) => a.left - b.left || b.right - a.right || a.order.id - b.order.id).map((entry) => {
+  return entries.sort((a, b) => a.left - b.left || b.right - a.right).map((entry) => {
     let lane = lanes.findIndex((end) => end < entry.left);
     if (lane === -1) lane = lanes.length;
     lanes[lane] = entry.right;
@@ -243,42 +272,83 @@ function layoutWeek(week) {
   });
 }
 
+function layoutWeek(week) {
+  const clip = (from, to) => {
+    const left = week.findIndex((day) => day >= from && day <= to);
+    return left === -1 ? null : { left, right: week.findLastIndex((day) => day <= to) };
+  };
+  const entries = state.orders.flatMap((order) => {
+    if (order.done) return [];
+    const span = spanOf(order);
+    const work = span && clip(...span);
+    const phases = [], detached = [];
+    // Keep portions outside the production bar visible without changing the order's own dates.
+    for (const phase of order.phases) {
+      const from = phase.date, to = phaseEnd(phase);
+      const within = span && clip(from < span[0] ? span[0] : from, to > span[1] ? span[1] : to);
+      if (within) phases.push({ ...within, phase });
+      const portions = span
+        ? [[from, to < span[0] ? to : days(span[0], -1)], [from > span[1] ? from : days(span[1], 1), to]]
+        : [[from, to]];
+      for (const dates of portions) {
+        const outside = clip(...dates);
+        if (outside) detached.push({ order, ...outside, span: null, phases: [{ ...outside, phase, lane: 0 }] });
+      }
+    }
+    if (work) detached.unshift({ order, ...work, span, phases: stackRanges(phases) });
+    return detached;
+  });
+  return stackRanges(entries);
+}
+
 function drawOrderBar(week, { order, left, right, lane, span, phases }, deadlineRows) {
   const bar = el("button", undefined, "bar");
   bar.dataset.order = order.id;
   bindOrderClick(bar, order);
   if (!span) bar.classList.add("detached-node");
-  if (phases.length) bar.classList.add("with-nodes");
   bar.style.gridColumn = (left + 1) + " / " + (right + 2);
   bar.style.gridRow = String(lane + 2 + deadlineRows);
   bar.style.setProperty("--work-color", clientColor(order));
-  const description = [order.title, span && span.map(zhDate).join(" 至 "),
-    ...phases.map((phase) => zhDate(phase.date) + " " + phase.name + (phase.done ? "（已完成）" : ""))].filter(Boolean);
-  bar.title = description.join(" · ");
-  bar.setAttribute("aria-label", bar.title);
+  bar.setAttribute("aria-label", [order.title, span?.map(zhDate).join(" 至 "),
+    order.deadline && "正式截稿 " + zhDate(order.deadline)].filter(Boolean).join(" · "));
   const start = el("span", undefined, "handle");
   const end = el("span", undefined, "handle");
   if (span?.[0] === week[left]) start.dataset.edge = "start"; else start.classList.add("inactive");
   if (span?.[1] === week[right]) end.dataset.edge = "end"; else end.classList.add("inactive");
   const label = el("span", order.title, "bar-label");
-  addOrderNote(bar, order, label);
+  bindOrderPreview(bar, order, { label });
   bar.append(start, label, end);
   const daysWide = right - left + 1;
-  for (const day of new Set(phases.map((phase) => phase.date))) {
+  const firstPhase = phases.find((entry) => entry.lane === 0);
+  if (firstPhase) {
+    const chipEnd = (firstPhase.right - left + 1) * 100 / daysWide;
+    label.style.maxWidth = "clamp(12px, calc(" + chipEnd + "% - 38px), 100%)";
+  }
+  if (phases.some((entry) => entry.lane === 0 && entry.left === left)) start.classList.add("beside-phase");
+  if (phases.some((entry) => entry.lane === 0 && entry.right === right)) end.classList.add("beside-phase");
+  for (const { phase, left: phaseLeft, right: phaseRight, lane: phaseLane } of phases) {
     const mark = el("span", undefined, "phase-on-bar");
-    mark.dataset.day = day;
-    mark.style.left = (week.indexOf(day) - left) * 100 / daysWide + "%";
-    mark.style.width = 100 / daysWide + "%";
-    for (const phase of phases.filter((item) => item.date === day)) {
-      const chip = el("span", phase.name + (phase.done ? " ✓" : ""), "phase-chip");
-      const color = phaseColor(phase.name);
-      chip.dataset.phase = phase.name;
-      chip.dataset.phaseIndex = order.phases.indexOf(phase);
-      chip.title = phase.name + " · " + zhDate(day) + " · " + phaseShortcutLabel() + "拖动";
-      chip.style.setProperty("--phase-color", color);
-      chip.style.setProperty("--phase-ink", colorInk(color));
-      mark.append(chip);
+    mark.style.left = (phaseLeft - left) * 100 / daysWide + "%";
+    mark.style.width = (phaseRight - phaseLeft + 1) * 100 / daysWide + "%";
+    mark.style.top = (2 + phaseLane * phaseOverflowStep + (phaseLane ? 4 : 0)) + "px";
+    const chip = el("span", undefined, "phase-chip");
+    chip.classList.toggle("phase-done", Boolean(phase.done));
+    chip.classList.toggle("is-passed", Boolean(phase.passed));
+    chip.append(el("span", phase.name, "phase-chip-label"));
+    if (phase.passed) chip.append(el("span", "✓", "phase-passed"));
+    const color = phaseColor(phase.name);
+    chip.dataset.phase = phase.name;
+    chip.dataset.phaseIndex = order.phases.indexOf(phase);
+    bindOrderPreview(chip, order, { phase });
+    chip.style.setProperty("--phase-color", color);
+    for (const [edge, index, date] of [["start", phaseLeft, phase.date], ["end", phaseRight, phaseEnd(phase)]]) {
+      if (week[index] !== date) continue;
+      const handle = el("span", undefined, "phase-handle");
+      handle.dataset.phaseEdge = edge;
+      handle.setAttribute("aria-hidden", "true");
+      chip.append(handle);
     }
+    mark.append(chip);
     bar.append(mark);
   }
   return bar;
@@ -293,13 +363,20 @@ function renderMonth() {
     const row = el("div", undefined, "week");
     const layout = layoutWeek(week);
     const deadlines = week.map((day) => state.orders.filter((order) => !order.done && order.deadline === day));
-    const deadlineRows = Math.min(3, Math.max(...deadlines.map((orders) => orders.length)));
+    const standalone = deadlines.map((orders) => orders.filter((order) => !spanOf(order)));
+    const deadlineRows = Math.max(...standalone.map((orders) => orders.length));
     if (deadlineRows) {
       row.classList.add("with-deadlines");
       row.style.setProperty("--deadline-rows", deadlineRows);
     }
-    if (layout.some((entry) => entry.lane < 3 && entry.phases.length)) row.classList.add("week-with-nodes");
-    row.style.setProperty("--tracks", String(Math.max(2, Math.min(3, layout.reduce((n, item) => Math.max(n, item.lane + 1), 0)))));
+    const rowHeights = [orderBarHeight, orderBarHeight];
+    const bars = layout.map((entry) => {
+      const height = entry.phases.reduce((pixels, phase) => Math.max(pixels, orderBarHeight + phase.lane * phaseOverflowStep),
+        orderBarHeight);
+      rowHeights[entry.lane] = Math.max(rowHeights[entry.lane] || orderBarHeight, height);
+      return drawOrderBar(week, entry, deadlineRows);
+    });
+    row.style.setProperty("--work-rows", rowHeights.map((height) => height + "px").join(" "));
     week.forEach((day, index) => {
       const cell = el("button", undefined, "day");
       cell.dataset.day = day;
@@ -309,21 +386,20 @@ function renderMonth() {
       if (day === state.today) cell.classList.add("current");
       if (firstOfMonth(day) !== month) cell.classList.add("outside");
       const marks = el("span", undefined, "marks");
-      if (layout.some((entry) => entry.lane >= 3 && entry.phases.some((phase) => phase.date === day))) {
-        marks.append(el("span", "◆", "node"));
+      if (deadlines[index].some((order) => spanOf(order))) {
+        const due = el("span", "•", "due");
+        due.title = "正式截稿";
+        marks.append(due);
+        cell.setAttribute("aria-label", zhDate(day) + "，有正式截稿");
       }
-      const hidden = layout.filter((entry) => entry.lane >= 3 && entry.left <= index && entry.right >= index).length;
-      if (hidden) marks.append(el("span", "+" + hidden, "more"));
       cell.append(el("span", String(Number(day.slice(8))), "day-label"), marks);
       row.append(cell);
-      const dueOrders = deadlines[index];
-      for (const [position, order] of dueOrders.slice(0, dueOrders.length > 3 ? 2 : 3).entries()) {
+      for (const [position, order] of standalone[index].entries()) {
         const chip = el("button", "截稿 · " + (order.client || order.title), "cutoff-chip");
         chip.dataset.order = order.id;
-        bindOrderClick(chip, order, spanOf(order) ? "deadline" : "start");
-        chip.title = zhDate(day) + "正式截稿 · " + order.title + (order.client ? " · " + order.client : "");
-        chip.setAttribute("aria-label", chip.title + "，编辑订单");
-        addOrderNote(chip, order);
+        bindOrderClick(chip, order, "start");
+        chip.setAttribute("aria-label", zhDate(day) + "正式截稿 · " + order.title + "，编辑订单");
+        bindOrderPreview(chip, order, { label: chip });
         chip.style.gridColumn = String(index + 1);
         chip.style.gridRow = String(position + 2);
         chip.addEventListener("contextmenu", (event) => {
@@ -332,14 +408,8 @@ function renderMonth() {
         });
         row.append(chip);
       }
-      if (dueOrders.length > 3) {
-        const more = action("+" + (dueOrders.length - 2) + " 笔截稿", () => selectDay(day), "cutoff-chip");
-        more.style.gridColumn = String(index + 1);
-        more.style.gridRow = "4";
-        row.append(more);
-      }
     });
-    for (const entry of layout.filter((item) => item.lane < 3)) row.append(drawOrderBar(week, entry, deadlineRows));
+    row.append(...bars);
     collection.append(row);
   }
   board.replaceChildren(collection);
@@ -363,18 +433,21 @@ function renderAgenda() {
   agenda.replaceChildren();
   for (const { order, kind, phase } of eventsOn(selected)) {
     const card = el("button", undefined, "agenda-item");
-    bindOrderClick(card, order);
+    const node = phase ? { order, phase, index: order.phases.indexOf(phase) } : null;
+    if (node) card.addEventListener("click", (event) => openPhaseMenu(event, node));
+    else bindOrderClick(card, order);
     const detail = el("small", [kind, order.client].filter(Boolean).join(" · "));
     if (phase) {
       const dot = el("i", undefined, "agenda-phase-dot");
       dot.style.background = phaseColor(phase.name);
       detail.prepend(dot);
+      detail.append(el("span", "节点操作 ›", "agenda-phase-action"));
     }
     const label = el("b", order.title);
-    addOrderNote(card, order, label);
+    bindOrderPreview(card, order, { phase, label });
     card.append(label, detail);
     card.addEventListener("contextmenu", (event) => {
-      if (phase) openPhaseMenu(event, { order, phase, index: order.phases.indexOf(phase) });
+      if (node) openPhaseMenu(event, node);
       else openMenu(event, selected, order);
     });
     agenda.append(card);
@@ -429,7 +502,7 @@ function renderProgress() {
   const daily = [], overall = [];
   for (const order of state.orders) {
     const phases = order.phases;
-    const dayPhases = phases.filter((phase) => phase.date === selected);
+    const dayPhases = phases.filter((phase) => phaseOn(phase, selected));
     const span = spanOf(order);
     if (dayPhases.length) daily.push(...dayPhases.map((phase) => order.done || phase.done));
     else if (order.deadline === selected || span && span[0] <= selected && selected <= span[1]) daily.push(order.done);
@@ -462,7 +535,7 @@ function renderTables() {
       const row = orderRows.insertRow();
       const title = el("button", order.title);
       bindOrderClick(title, order);
-      addOrderNote(title, order);
+      bindOrderPreview(title, order, { label: title });
       row.insertCell().append(title);
       const span = spanOf(order);
       for (const value of [order.client, zhDate(order.deadline), span?.map(zhDate).join(" 至 "), expense(order.price), order.done ? "已完稿" : "待交付"]) {
@@ -504,17 +577,15 @@ function hitDay(x, y) {
     return x >= bounds.left && x < bounds.right && y >= bounds.top - 2 && y < bounds.bottom + 2;
   });
   if (!week) return null;
-  const bounds = week.getBoundingClientRect();
-  const column = Math.min(6, Math.floor((x - bounds.left) / bounds.width * 7));
-  return week.querySelectorAll(".day")[column] || null;
+  const cells = Array.from(week.querySelectorAll(".day"));
+  return cells.find((cell, index) => {
+    if (index === cells.length - 1) return true;
+    const next = cells[index + 1].getBoundingClientRect();
+    return x < (cell.getBoundingClientRect().right + next.left) / 2;
+  }) || null;
 }
 
 const board = $("board");
-function phaseShortcutLabel() {
-  const { button, modifiers } = state.settings.phase_shortcut;
-  const labels = { ctrl: "Ctrl", alt: "Alt", shift: "Shift" };
-  return [...modifiers.map((key) => labels[key]), button === 1 ? "中键" : "左键"].join(" + ") + " ";
-}
 
 function phaseAt(element) {
   const chip = element.closest(".phase-chip");
@@ -525,30 +596,41 @@ function phaseAt(element) {
 }
 
 function matchesPhaseShortcut(event) {
+  if (event.button === 0 && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) return true;
   const { button, modifiers } = state.settings.phase_shortcut;
   return event.button === button && !event.metaKey &&
     ["ctrl", "alt", "shift"].every((key) => event[key + "Key"] === modifiers.includes(key));
 }
 
 board.addEventListener("pointerdown", (event) => {
+  blockClick = 0;
   if (!state || updating || gesture || event.target.closest(".cutoff-chip")) return;
   const node = phaseAt(event.target);
   if (node) {
     if (matchesPhaseShortcut(event)) {
-      event.preventDefault();
-      gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, anchor: node.phase.date,
-        node, moved: false };
+      if (event.button !== 0) event.preventDefault();
+      const edge = event.target.closest(".phase-handle")?.dataset.phaseEdge;
+      const anchor = edge === "start" ? node.phase.date : edge === "end" ? phaseEnd(node.phase)
+        : hitDay(event.clientX, event.clientY)?.dataset.day;
+      if (anchor) gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, anchor,
+        edge, node, moved: false };
     }
     return;
   }
   if (event.button !== 0) return;
   const bar = event.target.closest(".bar");
   if (bar?.classList.contains("detached-node")) return;
-  const anchor = hitDay(event.clientX, event.clientY)?.dataset.day;
+  const order = bar && byId(bar.dataset.order);
+  const edge = event.target.closest(".handle")?.dataset.edge;
+  const anchor = edge ? spanOf(order)[edge === "start" ? 0 : 1] : hitDay(event.clientX, event.clientY)?.dataset.day;
   if (!anchor) return;
   gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, anchor, bar,
-    order: bar && byId(bar.dataset.order), edge: event.target.dataset.edge, moved: false };
+    order, edge, moved: false };
 });
+board.addEventListener("dragstart", (event) => {
+  if (event.target.closest(".bar")) event.preventDefault();
+});
+board.addEventListener("selectstart", (event) => event.preventDefault());
 for (const type of ["mousedown", "auxclick"]) {
   board.addEventListener(type, (event) => {
     if (event.button === 1 && event.target.closest(".phase-chip")) event.preventDefault();
@@ -568,27 +650,44 @@ window.addEventListener("pointermove", (event) => {
   if (gesture.bar || gesture.node) {
     const cell = hitDay(event.clientX, event.clientY);
     if (gesture.target !== cell) {
-      gesture.target?.classList.remove("drop-target");
       gesture.target = cell;
-      cell?.classList.add("drop-target");
+      for (const highlighted of board.querySelectorAll(".drop-target")) highlighted.classList.remove("drop-target");
+      if (cell && gesture.node) {
+        const { date, end } = phaseDragDates(gesture, cell.dataset.day);
+        for (const day of board.querySelectorAll(".day")) {
+          if (date <= day.dataset.day && day.dataset.day <= end) day.classList.add("drop-target");
+        }
+      } else cell?.classList.add("drop-target");
     }
   }
 });
+
+function phaseDragDates(drag, target) {
+  const { phase } = drag.node;
+  const delta = dayDistance(drag.anchor, target);
+  return {
+    date: drag.edge === "end" ? phase.date : days(phase.date, delta),
+    end: drag.edge === "start" ? phaseEnd(phase) : days(phaseEnd(phase), delta),
+  };
+}
+
 function endDrag(event, canceled) {
   if (!gesture || gesture.id !== event.pointerId) return;
   const drag = gesture;
   gesture = null;
   if (!drag.moved) return;
   blockClick = performance.now() + 160;
-  drag.target?.classList.remove("drop-target");
+  for (const highlighted of board.querySelectorAll(".drop-target")) highlighted.classList.remove("drop-target");
   drag.bar?.classList.remove("dragging");
   drag.node?.chip.classList.remove("dragging");
   if (canceled) return;
   if (drag.node) {
     const target = hitDay(event.clientX, event.clientY)?.dataset.day;
     if (target && target !== drag.anchor) {
+      const { date, end } = phaseDragDates(drag, target);
+      if (end < date) { notify("节点结束日不能早于开始日。"); return; }
       updating = true;
-      updatePhase(drag.node, { date: target }, { select: target, feedback: "节点已移到" + zhDate(target) })
+      updatePhase(drag.node, { date, end }, { select: target, feedback: drag.edge ? "节点区间已更新" : "节点已移动" })
         .finally(() => { updating = false; });
     }
     return;
@@ -602,9 +701,9 @@ function endDrag(event, canceled) {
   if (!target || target === drag.anchor) return;
   const delta = Math.round((dateAt(target) - dateAt(drag.anchor)) / 86400000);
   const [from, to] = spanOf(drag.order);
-  const start = drag.edge === "end" ? from : days(from, delta);
-  const end = drag.edge === "start" ? to : days(to, delta);
-  if (start > end) { notify("制作结束不能早于开始。"); return; }
+  const start = drag.edge === "end" ? drag.order.start : days(from, delta);
+  const end = drag.edge === "start" ? drag.order.end : days(to, delta);
+  if (start && end && start > end) { notify("制作结束不能早于开始。"); return; }
   updating = true;
   rpc("schedule", { id: drag.order.id, previous: [drag.order.start, drag.order.end], start, end })
     .then(() => refresh()).then(() => notify("制作区间已更新"))
@@ -615,7 +714,11 @@ window.addEventListener("pointercancel", (event) => endDrag(event, true));
 board.addEventListener("click", (event) => {
   if (performance.now() < blockClick) return;
   const node = phaseAt(event.target);
-  if (node) { selectDay(node.phase.date); return; }
+  if (node) {
+    selectDay(node.phase.date);
+    openPhaseMenu(event, node);
+    return;
+  }
   const cell = event.target.closest(".day");
   if (cell) selectDay(cell.dataset.day);
 });
@@ -660,27 +763,32 @@ function openPhaseMenu(event, target) {
     closePopup("menu");
     callback();
   }, style);
-  menu.replaceChildren(el("p", order.title + " · " + phase.name + " · " + zhDate(phase.date), "menu-title"),
-    item("编辑节点…", () => openCustomPhase(order, phase.date, target)),
+  menu.replaceChildren(el("p", order.title + " · " + phase.name + " · " + phaseDates(phase), "menu-title"),
     item(phase.done ? "标为未完成" : "标为已完成", () => updatePhase(target, { done: !phase.done }, {
       feedback: phase.done ? "已标为未完成" : "节点已完成",
     })),
+    item(phase.passed ? "取消节点已通过" : "节点已通过", () => updatePhase(target, { passed: !phase.passed }, {
+      feedback: phase.passed ? "已取消通过标记" : "节点已通过",
+    })),
+    item("编辑节点…", () => openCustomPhase(order, phase.date, target)),
     item("删除节点…", () => showMessage("删除节点", [
       [order.title + " · " + phase.name + " · " + zhDate(phase.date)]
     ], () => updatePhase(target, {}, { remove: true, feedback: "节点已删除" }), "删除节点"), "delete-action"),
-    el("p", phaseShortcutLabel() + "拖动可改日期", "menu-title")
+    el("p", "拖两端调整区间，拖中间移动", "menu-title")
   );
-  placePopup(menu, null, event.clientX, event.clientY);
+  const { left, bottom } = event.currentTarget.getBoundingClientRect();
+  placePopup(menu, null, event.clientX || left, event.clientY || bottom);
 }
 
 async function updatePhase({ order, index, phase }, changes, options = {}) {
   const { select, feedback, dialog = false, remove = false } = options;
   try {
-    const expected = { name: phase.name, date: phase.date, done: Boolean(phase.done) };
+    const expected = { name: phase.name, date: phase.date, end: phase.end || "",
+      done: Boolean(phase.done), passed: Boolean(phase.passed) };
     const saved = await rpc("phase_update", { id: order.id, index, expected, changes, remove });
     if (dialog) $("custom-phase").close();
     if (select) {
-      selected = saved.date;
+      selected = typeof select === "string" ? select : saved.date;
       if (!weeksFor(month).some((week) => week.includes(selected))) month = firstOfMonth(selected);
     }
     await refresh();
@@ -740,9 +848,9 @@ async function deleteOrder(order, enabled) {
   } catch (error) { notify(error.message); }
 }
 
-async function savePhase(order, day, name, dialog = false) {
+async function savePhase(order, day, name, dialog = false, end) {
   try {
-    await rpc("phase", { id: order.id, date: day, name });
+    await rpc("phase", { id: order.id, date: day, name, end });
     if (dialog) $("custom-phase").close();
     selected = day;
     await refresh();
@@ -765,6 +873,7 @@ function openCustomPhase(order, day, existing = null) {
   $("custom-phase-context").textContent = order.title;
   $("custom-phase-name").value = existing?.phase.name || "";
   $("custom-phase-date").value = zhDate(day);
+  $("custom-phase-end").value = zhDate(existing?.phase.end);
   $("custom-phase-error").hidden = true;
   $("custom-phase").showModal();
   $("custom-phase-name").focus();
@@ -797,7 +906,7 @@ function colorPopup(order, x, y) {
   custom.addEventListener("change", () => choose(custom.value));
   const label = el("label", "自选颜色", "color-label");
   label.append(custom);
-  popup.append(options, label);
+  popup.append(options, label, el("p", "色条随日夜主题调整明暗", "menu-title"));
   placePopup(popup, owner, x, y);
 }
 
@@ -860,6 +969,7 @@ function drawPicker() {
 
 function addPhase(phase, fixed = false) {
   const row = el("div", undefined, "phase-row");
+  if (phase.passed) row.dataset.passed = "true";
   const name = el("input");
   name.placeholder = "节点名称";
   name.value = phase.name || "";
@@ -876,7 +986,17 @@ function addPhase(phase, fixed = false) {
   done.type = "checkbox";
   done.checked = Boolean(phase.done);
   status.append(done, document.createTextNode("完成"));
-  row.append(name, wrapper, status);
+  const dates = el("div", undefined, "phase-form-dates");
+  dates.append(wrapper);
+  if (phase.end) {
+    const end = el("input");
+    end.className = "phase-form-end";
+    end.value = zhDate(phase.end);
+    end.placeholder = "结束日（可留空）";
+    end.setAttribute("aria-label", phase.name + "结束日");
+    dates.append(end);
+  }
+  row.append(name, dates, status);
   if (!fixed) row.append(action("移除", () => row.remove(), "quiet small remove-phase"));
   $("phase-rows").append(row);
 }
@@ -930,8 +1050,12 @@ $("order-form").addEventListener("submit", async (event) => {
   if (currentOrder) values.id = currentOrder.id;
   values.color = draftColor;
   values.phases = Array.from($("phase-rows").children).map((row) => {
-    const [name, date, done] = row.querySelectorAll("input");
-    return { name: name.value, date: date.value, done: done.checked };
+    const name = row.querySelector("input");
+    const date = row.querySelector(".date-field input");
+    const end = row.querySelector(".phase-form-end");
+    const done = row.querySelector("input[type=checkbox]");
+    return { name: name.value, date: date.value, end: end?.value || "", done: done.checked,
+      passed: row.dataset.passed === "true" };
   });
   values.confirm_deadline = draftDateConfirmed === values.deadline;
   $("save-order").disabled = true;
@@ -1234,17 +1358,19 @@ $("custom-phase-form").addEventListener("submit", async (event) => {
   try {
     const name = $("custom-phase-name").value;
     const date = $("custom-phase-date").value;
+    const end = $("custom-phase-end").value;
     if (customTarget.existing) {
-      await updatePhase(customTarget.existing, { name, date }, { dialog: true, select: true });
+      await updatePhase(customTarget.existing, { name, date, end }, { dialog: true, select: true });
     } else {
       const normalized = dateEntry($("custom-phase-date"));
       if (!normalized) { phaseFormError("请填写正确的完整年月日。"); return; }
-      await savePhase(customTarget.order, normalized, name, true);
+      await savePhase(customTarget.order, normalized, name, true, end);
     }
   }
   finally { submit.disabled = false; }
 });
 $("custom-phase-picker").addEventListener("click", () => openPicker($("custom-phase-date")));
+$("custom-phase-end-picker").addEventListener("click", () => openPicker($("custom-phase-end")));
 $("custom-phase").addEventListener("close", () => closePopup("date-picker"));
 $("phase-shortcut-form").addEventListener("submit", async (event) => {
   event.preventDefault();

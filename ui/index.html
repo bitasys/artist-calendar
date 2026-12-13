@@ -101,7 +101,7 @@
           <details id="shortcuts-details">
             <summary>快捷键</summary>
             <form id="phase-shortcut-form">
-              <label class="field">拖动制作节点
+              <label class="field">拖动制作节点的备用快捷键
                 <select id="phase-pointer-button">
                   <option value="1">鼠标中键</option>
                   <option value="0">鼠标左键（需搭配修饰键）</option>
@@ -168,7 +168,8 @@
     <form id="custom-phase-form">
       <header class="dialog-heading"><h2 id="custom-phase-title">自定义节点</h2><button type="button" data-close="custom-phase" class="icon" aria-label="关闭节点编辑">×</button></header>
       <div class="form-body"><p id="custom-phase-context" class="muted"></p><label class="field">节点名称<input id="custom-phase-name" required maxlength="40" placeholder="例如：配色确认"></label>
-        <label class="field phase-date-label">节点日期<span class="date-field"><input id="custom-phase-date" required placeholder="年/月/日"><button type="button" class="small date-open" id="custom-phase-picker">选日期</button></span></label>
+        <label class="field phase-date-label">节点开始日<span class="date-field"><input id="custom-phase-date" required placeholder="年/月/日"><button type="button" class="small date-open" id="custom-phase-picker">选日期</button></span></label>
+        <label class="field phase-date-label">节点结束日（可留空）<span class="date-field"><input id="custom-phase-end" placeholder="年/月/日"><button type="button" class="small date-open" id="custom-phase-end-picker">选日期</button></span></label>
         <p id="custom-phase-error" class="form-error" role="alert" hidden></p></div>
       <footer class="dialog-footer"><span></span><button type="button" data-close="custom-phase">取消</button><button type="submit" id="custom-phase-submit" class="primary">设置节点</button></footer>
     </form>

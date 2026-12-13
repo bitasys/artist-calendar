@@ -56,7 +56,9 @@ def validate_order(order):
     if order["link"] and not re.match(r"^https?://[^\s/]+", order["link"], re.I):
         raise ValueError("订单链接需要以 https:// 或 http:// 开头。")
     for phase in order["phases"]:
-        parse_date(phase["date"])
+        start = parse_date(phase["date"])
+        if phase.get("end") and parse_date(phase["end"]) < start:
+            raise ValueError("节点结束日不能早于开始日。")
     if order["done"] and not order.get("completed"):
         order["completed"] = today().isoformat()
     if not order["done"]:
@@ -64,8 +66,14 @@ def validate_order(order):
     return order
 
 
+def phase_name(value):
+    return "细化" if value.strip() in ("成图", "成稿") else value.strip()
+
+
 def period(order):
     start, end = order["start"], order["end"]
+    if start and not end and order["deadline"] >= start:
+        end = order["deadline"]
     return (start or end, end or start) if start or end else None
 
 
@@ -129,7 +137,7 @@ def work_warnings(orders, day, capacity, near_days):
         remaining_days = (date.fromisoformat(due) - day).days
         if order["end"] and order["end"] > due:
             warnings.append((order["id"], f"{title} · 制作排到正式截稿之后"))
-        if any(phase["date"] > due and not phase["done"] for phase in order["phases"]):
+        if any((phase.get("end") or phase["date"]) > due and not phase["done"] for phase in order["phases"]):
             warnings.append((order["id"], f"{title} · 制作节点晚于正式截稿"))
         progressed = (order["hours"] and Decimal(order["hours"]) > 0) or any(phase["done"] for phase in order["phases"])
         if 0 <= remaining_days <= near_days and not progressed:
@@ -194,6 +202,9 @@ class Store:
     def orders(self, *, deleted=False):
         orders = [dict(json.loads(data), id=id_) for id_, data in
                   self.db.execute("SELECT id, data FROM orders ORDER BY id")]
+        for order in orders:
+            for phase in order.get("phases", []):
+                phase["name"] = phase_name(phase["name"])
         return [order for order in orders if bool(order.get("deleted_at")) == deleted]
 
     def save_order(self, order, order_id=None, *, settings=None):

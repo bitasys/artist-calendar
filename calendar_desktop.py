@@ -22,7 +22,7 @@ bg glow-a glow-b title header paper calendar sidebar progress raised ink muted s
 accent-ink accent-wash on-accent button button-hover input day day-hover day-active outside
 today nav menu modal backdrop danger danger-wash due node bar-blend bar-ink ring-track ring-fill shadow
 """.split())
-FIXED_PHASES = ("草稿", "线稿", "成图")
+FIXED_PHASES = ("草稿", "线稿", "细化")
 PHASE_MODIFIERS = ("ctrl", "alt", "shift")
 DEFAULT_PHASE_SHORTCUT = {"button": 1, "modifiers": []}
 
@@ -32,7 +32,7 @@ def phase_key(value):
 
 
 def recent_phase_names(store, names):
-    recent = store.settings("recent_phases", [])
+    recent = [name for name in store.settings("recent_phases", []) if data.phase_name(name) not in FIXED_PHASES]
     known = {phase_key(name) for name in [*recent, *FIXED_PHASES]}
     for name in names:
         key = phase_key(name)
@@ -40,6 +40,28 @@ def recent_phase_names(store, names):
             recent.append(name)
             known.add(key)
     return recent[-5:]
+
+
+def phase_colors(store):
+    colors = store.settings("phase_colors", {})
+    for old in ("成图", "成稿"):
+        if old in colors:
+            colors.setdefault("细化", colors.pop(old))
+    return colors
+
+
+def set_phase_dates(phase, start, end=None):
+    start = data.parse_date(start)
+    if end is None and phase.get("end"):
+        end = (start + (data.parse_date(phase["end"]) - data.parse_date(phase["date"]))).isoformat()
+    end = data.parse_date(end) if end else start
+    if end < start:
+        raise ValueError("节点结束日不能早于开始日。")
+    phase["date"] = start.isoformat()
+    if end > start:
+        phase["end"] = end.isoformat()
+    else:
+        phase.pop("end", None)
 
 
 class CalendarAPI:
@@ -79,8 +101,8 @@ class CalendarAPI:
         return {
             "orders": orders, "deleted": store.orders(deleted=True),
             "colors": store.settings("colors", {}), "today": today.isoformat(),
-            "recent_phases": store.settings("recent_phases", []),
-            "phase_colors": store.settings("phase_colors", {}),
+            "recent_phases": recent_phase_names(store, ()),
+            "phase_colors": phase_colors(store),
             "settings": {
                 "reminders": offsets, "capacity": capacity,
                 "popup": store.settings("popup", True), "pin": store.settings("pin", False),
@@ -104,13 +126,16 @@ class CalendarAPI:
         values.update(done=bool(payload.get("done")), paid=bool(payload.get("paid", (previous or {}).get("paid"))),
                       completed=(previous or {}).get("completed", ""), phases=[])
         for phase in payload.get("phases", []):
-            name = str(phase.get("name", "")).strip()
+            name = data.phase_name(str(phase.get("name", "")))
             due = str(phase.get("date", "")).strip()
             if name and due:
                 if len(name) > 40:
                     raise ValueError("节点名称最多 40 个字。")
-                values["phases"].append({"name": name, "date": data.parse_date(due).isoformat(),
-                                         "done": bool(phase.get("done"))})
+                item = {"name": name, "done": bool(phase.get("done"))}
+                set_phase_dates(item, due, str(phase.get("end") or ""))
+                if phase.get("passed"):
+                    item["passed"] = True
+                values["phases"].append(item)
             elif due:
                 raise ValueError("请给自定义节点填写名称。")
         data.validate_order(values)
@@ -136,8 +161,8 @@ class CalendarAPI:
             raise ValueError("这笔稿件已完稿。")
         if [order["start"], order["end"]] != payload.get("previous"):
             raise ValueError("排期已更新，请刷新后再拖动。")
-        start, end = [data.parse_date(payload.get(key, "")).isoformat() for key in ("start", "end")]
-        if end < start:
+        start, end = [data.parse_date(payload[key]).isoformat() if payload.get(key) else "" for key in ("start", "end")]
+        if start and end and end < start:
             raise ValueError("制作结束不能早于开始。")
         order.update(start=start, end=end)
         store.save_order(order, order["id"])
@@ -148,10 +173,9 @@ class CalendarAPI:
         if order["done"]:
             raise ValueError("这笔稿件已完稿。")
         start = data.parse_date(payload.get("start", "")).isoformat()
-        end = order["end"] or order["deadline"]
-        if end and start > end:
-            raise ValueError("请选择制作结束日" + ("或更早的日期。" if order["end"] else "（正式截稿日）或更早的日期。"))
-        order.update(start=start, end=end)
+        if order["end"] and start > order["end"]:
+            raise ValueError("请选择制作结束日或更早的日期。")
+        order["start"] = start
         store.save_order(order, order["id"])
 
     @staticmethod
@@ -169,16 +193,16 @@ class CalendarAPI:
     @staticmethod
     def _phase(store, payload):
         order = find_order(store, payload.get("id"))
-        name = str(payload.get("name") or "").strip()
+        name = data.phase_name(str(payload.get("name") or ""))
         if not 1 <= len(name) <= 40:
             raise ValueError("节点名称需要 1 到 40 个字。")
-        when = data.parse_date(str(payload.get("date") or "")).isoformat()
+        when = str(payload.get("date") or "")
         key = phase_key(name)
         existing = next((phase for phase in order["phases"] if phase_key(phase["name"]) == key), None)
-        if existing:
-            existing["date"] = when
-        else:
-            order["phases"].append({"name": name, "date": when, "done": False})
+        phase = existing if existing is not None else {"name": name, "done": False}
+        set_phase_dates(phase, when, payload.get("end"))
+        if existing is None:
+            order["phases"].append(phase)
         store.save_order(order, order["id"], settings={"recent_phases": recent_phase_names(store, [name])})
 
     @staticmethod
@@ -189,8 +213,9 @@ class CalendarAPI:
         if type(index) is not int or not 0 <= index < len(order["phases"]):
             raise ValueError("这个节点已变更，请重新选择。")
         phase = order["phases"][index]
-        if (phase["name"], phase["date"], bool(phase["done"])) != (
-            expected.get("name"), expected.get("date"), expected.get("done")
+        if (phase["name"], phase["date"], phase.get("end", ""), bool(phase["done"]), bool(phase.get("passed"))) != (
+            data.phase_name(str(expected.get("name") or "")), expected.get("date"), expected.get("end", ""), expected.get("done"),
+            bool(expected.get("passed"))
         ):
             raise ValueError("这个节点已变更，请重新选择。")
         extras = None
@@ -199,16 +224,21 @@ class CalendarAPI:
         else:
             changes = payload.get("changes", {})
             if "name" in changes:
-                name = str(changes["name"] or "").strip()
+                name = data.phase_name(str(changes["name"] or ""))
                 if not 1 <= len(name) <= 40:
                     raise ValueError("节点名称需要 1 到 40 个字。")
                 if phase_key(name) != phase_key(phase["name"]):
                     extras = {"recent_phases": recent_phase_names(store, [name])}
                 phase["name"] = name
-            if "date" in changes:
-                phase["date"] = data.parse_date(str(changes["date"] or "")).isoformat()
+            if "date" in changes or "end" in changes:
+                set_phase_dates(phase, str(changes.get("date", phase["date"]) or ""), changes.get("end"))
             if "done" in changes:
                 phase["done"] = bool(changes["done"])
+            if "passed" in changes:
+                if changes["passed"]:
+                    phase["passed"] = True
+                else:
+                    phase.pop("passed", None)
         store.save_order(order, order["id"], settings=extras)
         return phase
 
@@ -268,11 +298,11 @@ class CalendarAPI:
 
     @staticmethod
     def _phase_color(store, payload):
-        key = unicodedata.normalize("NFKC", str(payload.get("key") or "")).strip().lower()
+        key = data.phase_name(phase_key(str(payload.get("key") or "")))
         color = payload.get("color")
         if not 1 <= len(key) <= 40 or color is not None and (not isinstance(color, str) or not COLOR.fullmatch(color)):
             raise ValueError("请选择有效的节点颜色。")
-        colors = store.settings("phase_colors", {})
+        colors = phase_colors(store)
         if color is None:
             colors.pop(key, None)
         else:

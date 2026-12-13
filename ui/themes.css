@@ -45,40 +45,83 @@ button:focus-visible,input:focus-visible{outline-color:var(--accent)}
 .day[aria-pressed=true],.day.outside[aria-pressed=true],.day.drop-target{background:var(--day-active);border-color:color-mix(in srgb,var(--accent) 32%,var(--line))}
 .day.outside{color:var(--soft);background:var(--outside)}
 .day.current .day-label{background:var(--today);color:var(--on-accent)}
-.marks .due{color:var(--due)}.marks .node{color:var(--node)}
+.marks .due{color:var(--due)}
 .sample-bar{background:var(--ring-fill)}.sample-dot{background:var(--due)}.sample-node{background:var(--node)}
 .sample-node{width:12px;height:6px;border-radius:3px}
-.bar{--work-fill:color-mix(in srgb,var(--work-color) var(--mix,49%),var(--bar-blend));color:var(--bar-ink);border-color:color-mix(in srgb,var(--work-color) 38%,var(--line))}
-.bar:hover,.bar.dragging{background:color-mix(in srgb,var(--work-fill),var(--accent) 15%);border-color:var(--accent)}
+.bar,.swatch,.color-choice button{
+  --order-color:var(--work-color,var(--swatch,#c8dceb));
+  --order-tint:color-mix(in oklab,var(--order-color) 92%,var(--bar-blend));
+  --work-fill:color-mix(in srgb,var(--order-color) 72%,var(--bar-blend));
+  background:var(--work-fill);
+  border-color:color-mix(in srgb,var(--work-fill) 76%,var(--order-edge,var(--bar-ink)));
+}
+:root[data-mode=night] :is(.bar,.swatch,.color-choice button){
+  --work-fill:color-mix(in srgb,var(--order-color) 36%,var(--bar-blend));
+  --order-edge:color-mix(in srgb,var(--order-color) 38%,var(--bar-blend));
+}
+@supports (color:oklch(from #fff l c h)){
+  .bar,.swatch,.color-choice button{
+    --work-fill:oklch(from var(--order-tint) calc(.75 + l * .12) min(c, .13) h);
+  }
+  :root[data-mode=night] :is(.bar,.swatch,.color-choice button){
+    --work-fill:oklch(from var(--order-tint) calc(.43 + l * .09) min(calc(c * 1.85), .105) h / .82);
+    --order-edge:oklch(from var(--order-tint) calc(.50 + l * .09) min(calc(c * 1.7), .1) h);
+  }
+}
+.bar{align-self:start;color:var(--bar-ink)}
+.bar:hover,.bar.dragging{background:var(--work-fill);border-color:var(--accent)}
+.color-choice button:hover{background:var(--work-fill);border-color:var(--accent)}
 .handle:not(.inactive):before{background:var(--bar-ink)}
-.week.week-with-nodes{--work-row-height:31px;grid-template-rows:26px repeat(var(--tracks,2),var(--work-row-height)) minmax(5px,1fr)}
-.week.with-deadlines{grid-template-rows:26px repeat(var(--deadline-rows),20px) repeat(var(--tracks,2),var(--work-row-height,22px)) minmax(5px,1fr)}
+.week.with-deadlines{grid-template-rows:26px repeat(var(--deadline-rows),20px) var(--work-rows,22px 22px) minmax(5px,1fr)}
 .cutoff-chip{z-index:1;min-width:0;min-height:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left;padding:1px 4px;margin:0 2px;border-radius:7px;font-size:.75rem;line-height:16px;color:var(--danger);background:var(--danger-wash);border-color:color-mix(in srgb,var(--due) 32%,var(--line))}
 .cutoff-chip:hover{background:color-mix(in srgb,var(--due) 20%,var(--danger-wash));border-color:var(--due)}
 .bar.start-order,.cutoff-chip.start-order{outline:2px solid var(--accent);outline-offset:-2px}
 .start-prompt{margin:8px 0 12px;padding:7px 10px;background:var(--day-active);color:var(--ink);border-radius:8px;font-size:.8rem;overflow-wrap:anywhere}
 .order-note-dot{display:inline-block;width:5px;height:5px;margin-inline-end:4px;border-radius:50%;background:currentColor;vertical-align:middle;pointer-events:none}
-#order-note-preview{position:fixed;z-index:50;pointer-events:none;width:max-content;max-width:min(340px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:hidden;padding:9px 11px;border-radius:9px;border:1px solid var(--line);background:var(--menu);color:var(--ink);box-shadow:0 6px 22px color-mix(in srgb,var(--shadow) 22%,transparent);font-size:.85rem;line-height:1.45;overflow-wrap:anywhere}
-.order-note-heading{font-size:.73rem;color:var(--soft);margin-bottom:4px}
-.order-note-text{white-space:pre-wrap}
-.bar.with-nodes{position:relative}
-.bar.with-nodes .bar-label{align-self:start;margin-top:3px;line-height:12px}
-.bar.with-nodes .handle::before{margin-top:5px}
+#order-note-preview{position:fixed;inset:0;z-index:50;pointer-events:none}
+.hover-card{position:absolute;width:max-content;max-width:min(340px,calc(100% - 16px));padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--menu);color:var(--ink);box-shadow:0 4px 16px color-mix(in srgb,var(--shadow) 24%,transparent);font-size:.85rem;line-height:1.45;text-align:center;overflow-wrap:anywhere}
+.hover-title{font-weight:650;max-height:4.35em;overflow:hidden}
+.hover-detail{font-size:.78rem;color:var(--muted);margin-top:3px}
+.hover-note{margin-top:5px;white-space:pre-wrap;max-height:42vh;overflow:hidden}
+.bar{position:relative;height:22px}
+.bar .handle[data-edge]{position:absolute;z-index:2;inset-block:0;width:16px;height:auto;display:grid;align-items:center;touch-action:none}
+.bar .handle[data-edge=start]{left:0}
+.bar .handle[data-edge=end]{right:0}
+.bar .handle[data-edge]::before{margin:0 auto}
+.bar .handle.beside-phase[data-edge]{inset-block:0 auto;height:6px;width:12px}
+.bar .handle.beside-phase[data-edge]::before{width:5px;height:2px}
+.bar .bar-label{position:relative;z-index:1;grid-column:2;pointer-events:none}
 .bar.detached-node{cursor:pointer}
 .bar.detached-node .handle{cursor:inherit}
-.phase-on-bar{position:absolute;bottom:1px;display:flex;padding:0 3px;gap:2px;pointer-events:none;min-width:0}
-.phase-chip{min-width:0;flex:1;background:var(--phase-color);color:var(--phase-ink);height:13px;line-height:13px;border-radius:4px;font-size:10px;padding:0 4px;text-align:left;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;pointer-events:auto;cursor:grab}
-.phase-chip:hover,.phase-chip.dragging{outline:1px solid var(--phase-ink);outline-offset:-1px}
+.phase-on-bar{position:absolute;display:flex;padding:0 3px;pointer-events:none;min-width:0}
+.phase-chip{position:relative;min-width:0;flex:1;background:color-mix(in srgb,var(--phase-color) var(--phase-opacity,45%),transparent);color:var(--phase-ink,#211b17);height:16px;line-height:16px;border-radius:4px;font-size:10px;padding:0 10px;text-align:right;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;pointer-events:auto;cursor:grab}
+.phase-chip:hover,.phase-chip.dragging{outline:1px solid currentColor;outline-offset:-1px}
+.phase-chip{display:flex;align-items:center;gap:3px}
+.phase-chip-label{margin-inline-start:auto;overflow:hidden;text-overflow:ellipsis}
+.phase-done .phase-chip-label{text-decoration:line-through}
+.phase-chip.is-passed{
+  --passed-tint:color-mix(in srgb,var(--phase-color) 32%,#231a23);
+  background:color-mix(in srgb,var(--passed-tint) 57%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--phase-color) 16%,#171218);
+}
+.phase-passed{flex:none;font-weight:700}
+.phase-handle{position:absolute;inset-block:0;width:9px;display:grid;place-items:center;cursor:ew-resize}
+.phase-handle[data-phase-edge=start]{left:0}
+.phase-handle[data-phase-edge=end]{right:0}
+.phase-handle::before{content:"";width:2px;height:7px;border-radius:2px;background:currentColor;opacity:.66}
+.phase-form-dates{display:grid;gap:4px;min-width:0}
 .phase-chip.dragging{cursor:grabbing}
 .phase-date-label{margin-top:9px}
 .shortcut-modifiers{display:flex;flex-wrap:wrap;gap:9px}
 #phase-shortcut-form{padding-top:6px;justify-items:start;gap:9px}
 #phase-pointer-button{font:inherit;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:9px;padding:6px}
 .agenda-phase-dot,.menu-node-dot{display:inline-block;width:8px;height:8px;vertical-align:1px;border-radius:4px;margin-right:6px}
+.agenda-phase-action{display:block;margin-top:4px;color:var(--accent-ink)}
 .phase-color-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(194px,1fr));gap:6px;margin-top:8px}
 .phase-color-setting{display:flex;align-items:center;gap:4px;min-width:0}
 .phase-color-setting>.theme-color{flex:1;overflow-wrap:anywhere}
-:root[data-mode=night]{color-scheme:dark;--mix:20%}
+:root[data-mode=night]{color-scheme:dark}
+:root[data-mode=night] .phase-chip{--phase-opacity:32%;--phase-ink:#fff2e7}
 .overview>div,.agenda-item,.empty,.settings section,.phase-card{background:var(--raised);color:var(--ink);border-color:var(--line)}
 .overview>div:last-child,.alert-row.warning{background:var(--danger-wash);color:var(--danger)}
 .agenda-item:hover{background:var(--button-hover)}
