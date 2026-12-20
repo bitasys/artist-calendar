@@ -1,4 +1,5 @@
 import calendar
+from contextlib import contextmanager
 import json
 import re
 import sqlite3
@@ -191,12 +192,22 @@ class Store:
     def close(self):
         self.db.close()
 
+    @contextmanager
+    def atomic(self):
+        """Join an existing transaction or acquire the write lock before reading."""
+        if self.db.in_transaction:
+            yield
+        else:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                yield
+
     def settings(self, key, default):
         row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         return json.loads(row[0]) if row else default
 
     def put(self, key, value):
-        with self.db:
+        with self.atomic():
             self.db.execute("INSERT OR REPLACE INTO settings VALUES(?, ?)", (key, json.dumps(value)))
 
     def orders(self, *, deleted=False):
@@ -210,8 +221,7 @@ class Store:
     def save_order(self, order, order_id=None, *, settings=None):
         order = {key: value for key, value in order.items() if key != "id"}
         values = json.dumps(order, ensure_ascii=False)
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self.atomic():
             previous = None
             if order_id is None:
                 order_id = self.db.execute("INSERT INTO orders(data) VALUES(?)", (values,)).lastrowid
@@ -241,8 +251,7 @@ class Store:
     def replay_order(self, *, redo=False):
         table = "order_redo" if redo else "order_undo"
         expected_column = "restored" if redo else "saved"
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self.atomic():
             change = self.db.execute(
                 f"SELECT id, order_id, previous, saved, {expected_column} FROM {table} ORDER BY id DESC LIMIT 1"
             ).fetchone()
@@ -278,7 +287,7 @@ class Store:
                                (order_id,)).fetchall()
 
     def dismiss(self, keys):
-        with self.db:
+        with self.atomic():
             self.db.executemany("INSERT OR IGNORE INTO seen VALUES(?)", [(key,) for key in keys])
 
     def seen(self):

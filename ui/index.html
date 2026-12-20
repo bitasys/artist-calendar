@@ -4,15 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; form-action 'none'">
-  <title>排单日历</title>
+  <title>排单日历 · 开发版</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="themes.css">
   <script defer src="themes.js"></script>
   <script defer src="calendar.js"></script>
+  <link rel="stylesheet" href="import.css">
+  <script defer src="import.js"></script>
 </head>
 <body>
   <header id="titlebar" class="titlebar">
-    <span class="logo" aria-hidden="true"></span><h1>排单日历</h1>
+    <span class="logo" aria-hidden="true"></span><h1>排单日历 · 开发版</h1>
     <div class="window-actions">
       <button id="open-settings" data-tab="settings" class="quiet" title="设置" aria-label="设置">⚙</button>
       <button data-window="minimize" class="quiet" aria-label="最小化">−</button>
@@ -32,6 +34,7 @@
         <button data-tab="calendar" aria-current="page">月历</button>
         <button data-tab="orders">订单</button>
         <button data-tab="hourly">时薪</button>
+        <button data-tab="import">导入</button>
       </nav>
       <div class="top-actions">
         <button id="progress-toggle" class="quiet" aria-controls="progress-panel" aria-expanded="true">收起进度</button>
@@ -83,6 +86,44 @@
         <div class="card-heading"><div><h2>时薪</h2><p class="muted">用已填单价和实际工时的订单计算。</p></div><label class="check"><input type="checkbox" id="only-done">仅统计已完稿</label></div>
         <div id="hourly-total" class="hourly-total"></div>
         <div class="table-scroll"><table><thead><tr><th>稿件</th><th>单主</th><th>单价</th><th>实际工时</th><th>时薪</th></tr></thead><tbody id="hourly-rows"></tbody></table></div>
+      </section>
+      <section id="page-import" class="card view import-view" hidden>
+        <div class="card-heading"><h2>截图导入</h2><button id="import-clear" class="small">清空截图</button></div>
+        <div id="import-paste" tabindex="0">
+          <strong>点击这里，按 Ctrl + V 粘贴订单截图</strong>
+          <span class="muted">也可拖放图片，或从本地选择。最多 8 张。</span>
+          <label class="import-file">选择图片<input type="file" id="import-files" accept="image/png,image/jpeg,image/webp,image/bmp" multiple></label>
+        </div>
+        <div id="import-thumbs"></div>
+        <div class="import-block">
+          <h3>识别方式</h3>
+          <div class="import-modes">
+            <label><input type="radio" name="import-mode" value="ocr" checked> 本机 OCR · 发送文字</label>
+            <label><input type="radio" name="import-mode" value="image"> AI 识图 · 发送原图</label>
+          </div>
+          <div id="import-ocr-panel">
+            <p class="muted">截图在本机识别。发送前可以删改昵称等文字，原图和头像不会发给 AI。</p>
+            <button id="import-ocr">本机 OCR</button>
+            <label class="field">识别文本（可直接粘贴或编辑）<textarea id="import-text" rows="7" placeholder="OCR 识别结果…"></textarea></label>
+          </div>
+          <p id="import-image-warning" class="muted" hidden>原图将发送至你配置的 AI 接口，其中可能包含单主头像及其他个人信息。</p>
+        </div>
+        <div class="import-block">
+          <h3>AI 接口</h3>
+          <div class="import-fields">
+            <label class="field wide">API 基础地址<input id="import-base" placeholder="https://example.com/v1"></label>
+            <label class="field">模型名称<input id="import-model" placeholder="模型 ID"></label>
+            <label class="field">API Key（仅当前会话）<input id="import-key" type="password" autocomplete="off"></label>
+          </div>
+          <div class="import-actions"><button id="import-config">保存地址与模型</button><button id="import-extract" class="primary">发送文本给 AI</button></div>
+        </div>
+        <div class="import-block">
+          <div class="card-heading"><h3>订单核对</h3><button id="import-add" class="small">＋ 手动添加</button></div>
+          <p class="muted">核对名称、金额和完整截稿日期。可选择新建或更新已有订单。确认前不会写入日历。</p>
+          <div id="import-rows"></div>
+          <div class="import-actions"><button id="import-preview">核对待写入订单</button><button id="import-apply" disabled class="primary">确认写入日历</button></div>
+        </div>
+        <p id="import-status" role="status" class="import-status" hidden></p>
       </section>
       <section id="page-settings" class="card view settings" hidden>
         <div class="card-heading"><h2>设置</h2></div>

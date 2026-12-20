@@ -1249,7 +1249,10 @@ $("order-form").addEventListener("submit", async (event) => {
   const values = Object.fromEntries(new FormData(form));
   values.done = form.elements.done.checked;
   values.paid = form.elements.paid.checked;
-  if (currentOrder) values.id = currentOrder.id;
+  if (currentOrder) {
+    values.id = currentOrder.id;
+    values.expected_revision = currentOrder.revision;
+  }
   values.color = draftColor;
   values.phases = Array.from($("phase-rows").children).map((row) => {
     const name = row.querySelector("input");
@@ -1723,6 +1726,18 @@ async function boot() {
     setInterval(() => {
       if (!gesture && !agendaDrag && !updating) refresh().catch((error) => notify(error.message));
     }, 60000);
+    let checkingAgent = false;
+    setInterval(async () => {
+      if (checkingAgent || gesture || agendaDrag || updating || document.querySelector("dialog[open]")) return;
+      checkingAgent = true;
+      try {
+        const revision = await rpc("agent_revision");
+        if (revision !== state.agent_revision && !gesture && !agendaDrag && !updating &&
+            !document.querySelector("dialog[open]")) await refresh();
+      } catch (error) {
+        console.warn("Unable to check external order updates", error);
+      } finally { checkingAgent = false; }
+    }, 2000);
   } catch (error) { notify(error.message); }
 }
 if (window.pywebview?.api) boot(); else window.addEventListener("pywebviewready", boot, { once: true });

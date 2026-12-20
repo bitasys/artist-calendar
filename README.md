@@ -28,3 +28,5 @@ py -3.11 .\calendar_app.pyw
 ## 稳定版与开发版
 
 使用日历时，从 [GitHub Releases](https://github.com/bitasys/artist-calendar/releases) 下载带版本号的稳定版。默认分支 `main` 用于发布稳定版，日常开发放在 `develop`，通过验证后再合并和发布。
+
+开发版的 Agent 命令行、MCP 和截图导入说明见 [AGENT_IMPORT.md](AGENT_IMPORT.md)。

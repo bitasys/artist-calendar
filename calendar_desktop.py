@@ -1,6 +1,7 @@
 import argparse
 import colorsys
 import json
+import hashlib
 import random
 import re
 import sqlite3
@@ -86,6 +87,10 @@ def order_color(order, legacy_colors):
     return hue_color((index * 0.618033988749895) % 1, 0.65)
 
 
+def order_revision(order):
+    return hashlib.sha256(json.dumps(order, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
 def new_order_color(store, legacy_colors):
     used = {order_color(order, legacy_colors) for deleted in (False, True) for order in store.orders(deleted=deleted)}
     available = [color for color in ORDER_COLORS if color not in used]
@@ -107,12 +112,23 @@ class CalendarAPI:
         self._dock = None
 
     def request(self, action, payload=None):
+        if action in ("ocr_images", "ai_extract"):
+            import ai_import
+
+            try:
+                value = ai_import.recognize((payload or {}).get("images")) if action == "ocr_images" else ai_import.extract(payload or {})
+                return {"value": value}
+            except (ValueError, OSError) as error:
+                return {"error": str(error)}
         handlers = {
             "state": self._snapshot, "save": self._save, "schedule": self._schedule,
             "set_start": self._set_start, "undo_order": self._undo_order, "redo_order": self._redo_order,
             "history": self._history, "color": self._color, "settings": self._settings,
             "daily_progress": self._daily_progress,
             "agenda_order": self._agenda_order,
+            "agent_list": self._agent_list, "agent_apply": self._agent_apply,
+            "agent_revision": lambda store, _: store.settings("agent_revision", 0),
+            "ai_config": self._ai_config,
             "pin": self._pin, "seen": self._seen, "open_order": self._open_order,
             "phase": self._phase, "phase_update": self._phase_update, "phase_shortcut": self._phase_shortcut,
             "deleted": self._set_deleted,
@@ -123,6 +139,11 @@ class CalendarAPI:
             return {"error": "不支持的操作。"}
         try:
             with self._lock, closing(data.Store(self._path)) as store:
+                if action in {"save", "schedule", "set_start", "undo_order", "redo_order", "color",
+                              "daily_progress", "agenda_order", "phase", "phase_update", "deleted",
+                              "agent_apply", "phase_color"}:
+                    with store.atomic():
+                        return {"value": handlers[action](store, payload or {})}
                 return {"value": handlers[action](store, payload or {})}
         except (ValueError, OSError, sqlite3.Error) as error:
             return {"error": str(error)}
@@ -131,6 +152,7 @@ class CalendarAPI:
         orders = store.orders()
         legacy_colors = store.settings("colors", {})
         for order in orders:
+            order["revision"] = order_revision(order)
             order["color"] = order_color(order, legacy_colors)
         offsets = store.settings("reminders", data.DEFAULT_REMINDERS)
         capacity = store.settings("capacity", "")
@@ -139,6 +161,7 @@ class CalendarAPI:
         return {
             "orders": orders, "deleted": store.orders(deleted=True),
             "today": today.isoformat(),
+            "agent_revision": store.settings("agent_revision", 0),
             "agenda_order": store.settings("agenda_order", {}),
             "dock": self._dock.layout if self._dock else {"mode": "full", "edge": None, "revision": 0},
             "recent_phases": recent_phase_names(store, ()),
@@ -159,6 +182,8 @@ class CalendarAPI:
     def _save(self, store, payload):
         order_id = payload.get("id")
         previous = find_order(store, order_id) if order_id is not None else None
+        if previous and payload.get("expected_revision") and payload["expected_revision"] != order_revision(previous):
+            raise ValueError("订单在编辑期间已变化，请关闭编辑窗口并重新打开核对。")
         values = {key: str(payload.get(key) or "").strip() for key in (
             "title", "client", "link", "deadline", "start", "end", "price", "hours", "remaining"
         )}
@@ -197,6 +222,32 @@ class CalendarAPI:
         recent = recent_phase_names(store, (item["name"] for item in values["phases"] if phase_key(item["name"]) not in old_names))
         saved_id = store.save_order(values, order_id, settings={"recent_phases": recent})
         return {"id": saved_id}
+
+    @staticmethod
+    def _ai_config(store, payload):
+        if not payload:
+            return store.settings("ai_config", {"base_url": "", "model": ""})
+        from ai_import import normalize_endpoint
+
+        base = str(payload.get("base_url") or "").strip()
+        model = str(payload.get("model") or "").strip()
+        if base:
+            normalize_endpoint(base)
+        config = {"base_url": base, "model": model}
+        store.put("ai_config", config)
+        return config
+
+    @staticmethod
+    def _agent_list(store, payload):
+        orders = store.orders()
+        if not payload.get("include_done"):
+            orders = [order for order in orders if not order["done"]]
+        return orders
+
+    def _agent_apply(self, store, payload):
+        from agent_import import apply_orders
+
+        return apply_orders(self, store, payload)
 
     @staticmethod
     def _schedule(store, payload):
@@ -511,7 +562,7 @@ def main():
         with closing(data.Store(path)) as store:
             pin = store.settings("pin", False)
         window = api._window = webview.create_window(
-            "排单日历", str(ROOT / "ui" / "index.html"), js_api=api,
+            "排单日历 · 开发版", str(ROOT / "ui" / "index.html"), js_api=api,
             width=1160, height=820, min_size=(620, 500), on_top=pin,
             text_select=True, background_color="#f4f0e8", frameless=True, easy_drag=False,
         )

@@ -8,8 +8,8 @@ from pathlib import Path
 
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-RUN_NAME = "ArtistOrderCalendar"
-APP_ID = "ArtistOrderCalendar.Desktop"
+RUN_NAME = "ArtistOrderCalendarDev"
+APP_ID = "ArtistOrderCalendar.Development"
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
 dwmapi = ctypes.windll.dwmapi
