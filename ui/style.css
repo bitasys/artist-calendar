@@ -40,7 +40,7 @@ h1,h2,h3,p{margin:0}h1{font-size:1.2rem;letter-spacing:.045em}h2{font-size:1.22r
 .day.current .day-label{background:#346282;color:#fff}.day-label{height:19px;min-width:19px;border-radius:7px;text-align:center;font-weight:620;padding:0 1px;line-height:19px}
 .marks{display:flex;gap:3px;align-items:center;min-height:19px;white-space:nowrap;color:var(--danger);font-size:.72rem}
 .bar{--work-fill:color-mix(in srgb,var(--work-color) 58%,#f1f7fc);z-index:1;display:grid;grid-template-columns:12px minmax(0,1fr) 12px;align-items:center;border:1px solid color-mix(in srgb,var(--work-color) 52%,#cbd7df);background:var(--work-fill);color:#203646;font-size:.77rem;line-height:1;min-width:0;margin:0 2px;border-radius:8px;min-height:0;padding:0 1px;cursor:grab;gap:2px}
-.bar:hover,.bar.dragging{background:color-mix(in srgb,var(--work-fill),#4b7d9d 12%);border-color:#648eab}
+.bar:hover{background:color-mix(in srgb,var(--work-fill),#4b7d9d 12%);border-color:#648eab}
 .bar:active{cursor:grabbing}.bar-label{min-width:0;text-align:left;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .handle{height:100%;cursor:ew-resize;border-radius:5px;opacity:.62}
 .handle:not(.inactive):before{content:"";display:block;height:9px;width:2px;border-radius:2px;background:#465e71;margin:6px auto}
@@ -55,6 +55,9 @@ h1,h2,h3,p{margin:0}h1{font-size:1.2rem;letter-spacing:.045em}h2{font-size:1.22r
 .overview b{font-size:1.1rem;font-variant-numeric:tabular-nums}.overview>div:last-child{background:#f7edef;color:#7b4352}
 .agenda-item{display:block;width:100%;text-align:left;background:#f4f8fb;border-color:transparent;margin-top:6px;padding:9px 10px;white-space:normal}
 .agenda-item b,.agenda-item small{display:block}.agenda-item small{color:var(--muted);margin-top:3px}
+#agenda-items{position:relative;user-select:none}
+.agenda-item.daily-marked{position:relative;padding-inline-end:34px}
+.daily-check{position:absolute;inset-inline-end:12px;top:50%;translate:0 -50%;color:var(--accent-ink);font-weight:650;pointer-events:none}
 .empty{background:#f5f8fa;border:1px dashed #dce7ef;border-radius:11px;padding:11px;color:var(--muted);font-size:.87rem}
 .view{padding:21px}.view .card-heading{margin-bottom:16px}.view h2{font-size:1.55rem}.view p{margin-top:6px}
 .table-scroll{overflow:auto;border-radius:15px;border:1px solid var(--line)}

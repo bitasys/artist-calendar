@@ -9,6 +9,21 @@ body{background:radial-gradient(ellipse at 0% 13%,var(--glow-a),transparent 48%)
 .window-actions{justify-self:end;display:flex;align-items:center;gap:2px}
 .window-actions button{height:27px;min-width:29px;min-height:27px;padding:1px 6px;border-radius:7px;font-size:1rem}
 .window-actions [data-window=close]:hover{background:var(--danger-wash);color:var(--danger)}
+:root:is([data-dock-mode=agenda],[data-dock-mode=rail]){overflow:hidden;scrollbar-gutter:auto;background:var(--sidebar)}
+:root:is([data-dock-mode=agenda],[data-dock-mode=rail]) body{min-width:0;background:var(--sidebar)}
+:root:is([data-dock-mode=agenda],[data-dock-mode=rail]) :is(.shell,.titlebar){display:none}
+#dock-panel{position:fixed;inset:0;display:grid;grid-template-rows:20px minmax(0,1fr);padding-block-end:6px;background:var(--sidebar);border-radius:14px;overflow:hidden;box-shadow:inset 0 0 0 1px var(--line)}
+#dock-grip{display:grid;place-items:center;cursor:grab;touch-action:none;user-select:none;color:var(--muted)}
+#dock-grip::before{content:"";width:30px;height:3px;border-radius:3px;background:currentColor;opacity:.55}
+#dock-grip:active,#dock-rail:active{cursor:grabbing}
+#dock-agenda{min-height:0;overflow:auto;padding:0 24px 0 8px;scrollbar-width:thin}
+#dock-agenda .agenda{padding:5px 3px;background:transparent;border:0;box-shadow:none}
+#dock-collapse,#dock-rail{font-size:1.4rem;color:var(--muted);background:var(--sidebar)}
+#dock-collapse{position:absolute;right:1px;top:50%;translate:0 -50%;width:22px;min-height:38px;padding:0;border-color:transparent}
+#dock-rail{position:fixed;inset:0;width:100%;height:100%;min-height:0;padding:0;border:1px solid var(--line);border-radius:8px;touch-action:none;cursor:pointer}
+#dock-collapse:hover,#dock-rail:hover{background:var(--button-hover);color:var(--ink)}
+:root[data-dock-edge=left] #dock-agenda{padding:0 8px 0 24px}
+:root[data-dock-edge=left] #dock-collapse{right:auto;left:1px}
 button{background:var(--button);border-color:var(--line);color:var(--ink)}
 button:hover{background:var(--button-hover);border-color:var(--line)}
 button:focus-visible,input:focus-visible{outline-color:var(--accent)}
@@ -69,7 +84,7 @@ button:focus-visible,input:focus-visible{outline-color:var(--accent)}
   }
 }
 .bar{align-self:start;color:var(--bar-ink)}
-.bar:hover,.bar.dragging{background:var(--work-fill);border-color:var(--accent)}
+.bar:hover{background:var(--work-fill);border-color:var(--accent)}
 .color-choice button:hover{background:var(--work-fill);border-color:var(--accent)}
 .handle:not(.inactive):before{background:var(--bar-ink)}
 .week.with-deadlines{grid-template-rows:26px repeat(var(--deadline-rows),20px) var(--work-rows,22px 22px) minmax(5px,1fr)}
@@ -95,7 +110,7 @@ button:focus-visible,input:focus-visible{outline-color:var(--accent)}
 .bar.detached-node .handle{cursor:inherit}
 .phase-on-bar{position:absolute;display:flex;padding:0 3px;pointer-events:none;min-width:0}
 .phase-chip{position:relative;min-width:0;flex:1;background:color-mix(in srgb,var(--phase-color) var(--phase-opacity,45%),transparent);color:var(--phase-ink,#211b17);height:16px;line-height:16px;border-radius:4px;font-size:10px;padding:0 10px;text-align:right;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;pointer-events:auto;cursor:grab}
-.phase-chip:hover,.phase-chip.dragging{outline:1px solid currentColor;outline-offset:-1px}
+.phase-chip:hover{outline:1px solid currentColor;outline-offset:-1px}
 .phase-chip{display:flex;align-items:center;gap:3px}
 .phase-chip-label{margin-inline-start:auto;overflow:hidden;text-overflow:ellipsis}
 .phase-done .phase-chip-label{text-decoration:line-through}
@@ -110,7 +125,10 @@ button:focus-visible,input:focus-visible{outline-color:var(--accent)}
 .phase-handle[data-phase-edge=end]{right:0}
 .phase-handle::before{content:"";width:2px;height:7px;border-radius:2px;background:currentColor;opacity:.66}
 .phase-form-dates{display:grid;gap:4px;min-width:0}
-.phase-chip.dragging{cursor:grabbing}
+.drag-source{opacity:.35}
+.bar.drag-preview,.phase-chip.drag-preview,.agenda-item.drag-preview{position:fixed;inset:0 auto auto 0;z-index:70;margin:0;overflow:hidden;visibility:hidden;pointer-events:none;transition:none;will-change:transform;box-shadow:0 5px 14px #0004}
+.bar.drag-preview{border-color:var(--accent);background:var(--work-fill)}
+.phase-chip.drag-preview{outline:1px solid currentColor;outline-offset:-1px}
 .phase-date-label{margin-top:9px}
 .shortcut-modifiers{display:flex;flex-wrap:wrap;gap:9px}
 #phase-shortcut-form{padding-top:6px;justify-items:start;gap:9px}
@@ -125,6 +143,7 @@ button:focus-visible,input:focus-visible{outline-color:var(--accent)}
 .overview>div,.agenda-item,.empty,.settings section,.phase-card{background:var(--raised);color:var(--ink);border-color:var(--line)}
 .overview>div:last-child,.alert-row.warning{background:var(--danger-wash);color:var(--danger)}
 .agenda-item:hover{background:var(--button-hover)}
+.agenda-item.drag-preview{background:var(--raised);border-color:var(--accent)}
 .table-tools{display:flex;align-items:center;gap:8px}
 th,.alert-row{background:var(--raised);color:var(--ink)}
 td button{color:var(--accent-ink)}

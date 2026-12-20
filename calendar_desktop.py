@@ -1,5 +1,6 @@
 import argparse
 import colorsys
+import json
 import random
 import re
 import sqlite3
@@ -103,12 +104,15 @@ class CalendarAPI:
         self._window = None
         self._handle = None
         self._position_timer = None
+        self._dock = None
 
     def request(self, action, payload=None):
         handlers = {
             "state": self._snapshot, "save": self._save, "schedule": self._schedule,
             "set_start": self._set_start, "undo_order": self._undo_order, "redo_order": self._redo_order,
             "history": self._history, "color": self._color, "settings": self._settings,
+            "daily_progress": self._daily_progress,
+            "agenda_order": self._agenda_order,
             "pin": self._pin, "seen": self._seen, "open_order": self._open_order,
             "phase": self._phase, "phase_update": self._phase_update, "phase_shortcut": self._phase_shortcut,
             "deleted": self._set_deleted,
@@ -123,8 +127,7 @@ class CalendarAPI:
         except (ValueError, OSError, sqlite3.Error) as error:
             return {"error": str(error)}
 
-    @staticmethod
-    def _snapshot(store, _payload):
+    def _snapshot(self, store, _payload):
         orders = store.orders()
         legacy_colors = store.settings("colors", {})
         for order in orders:
@@ -136,6 +139,8 @@ class CalendarAPI:
         return {
             "orders": orders, "deleted": store.orders(deleted=True),
             "today": today.isoformat(),
+            "agenda_order": store.settings("agenda_order", {}),
+            "dock": self._dock.layout if self._dock else {"mode": "full", "edge": None, "revision": 0},
             "recent_phases": recent_phase_names(store, ()),
             "phase_colors": phase_colors(store),
             "settings": {
@@ -158,6 +163,8 @@ class CalendarAPI:
             "title", "client", "link", "deadline", "start", "end", "price", "hours", "remaining"
         )}
         values["note"] = str(payload.get("note", (previous or {}).get("note")) or "").strip()
+        if previous and previous.get("daily_progress"):
+            values["daily_progress"] = previous["daily_progress"]
         values.update(done=bool(payload.get("done")), paid=bool(payload.get("paid", (previous or {}).get("paid"))),
                       completed=(previous or {}).get("completed", ""), phases=[])
         for phase in payload.get("phases", []):
@@ -350,11 +357,11 @@ class CalendarAPI:
         mode = payload.get("mode")
         if not self._window:
             return
-        if mode == "drag" and self._handle:
+        if self._dock and mode in ("drag", "toggle_dock", "undock"):
             from System import Action
 
-            handle = self._handle
-            self._window.native.BeginInvoke(Action(lambda: host.begin_caption_drag(handle)))
+            callback = {"drag": self._dock.begin_drag, "toggle_dock": self._dock.toggle, "undock": self._dock.undock}[mode]
+            self._window.native.BeginInvoke(Action(callback))
         elif mode == "minimize":
             self._window.minimize()
         elif mode == "maximize":
@@ -367,6 +374,36 @@ class CalendarAPI:
             thread = threading.Timer(0.05, self._window.destroy)
             thread.daemon = True
             thread.start()
+
+    @staticmethod
+    def _agenda_order(store, payload):
+        day = data.parse_date(str(payload.get("day") or "")).isoformat()
+        keys = payload.get("keys")
+        if not isinstance(keys, list) or any(not isinstance(key, str) or not key for key in keys):
+            raise ValueError("当天安排的顺序无效。")
+        order = store.settings("agenda_order", {})
+        order[day] = list(dict.fromkeys(keys))
+        store.put("agenda_order", order)
+
+    @staticmethod
+    def _daily_progress(store, payload):
+        order = find_order(store, payload.get("id"))
+        day = data.parse_date(str(payload.get("day") or "")).isoformat()
+        done = payload.get("done")
+        if not isinstance(done, bool):
+            raise ValueError("请选择有效的当天推进状态。")
+        marked = set(order.get("daily_progress", []))
+        if done == (day in marked):
+            return
+        if done:
+            marked.add(day)
+        else:
+            marked.discard(day)
+        if marked:
+            order["daily_progress"] = sorted(marked)
+        else:
+            order.pop("daily_progress", None)
+        store.save_order(order, order["id"])
 
     @staticmethod
     def _color(store, payload):
@@ -406,23 +443,39 @@ class CalendarAPI:
             webbrowser.open(order["link"])
 
     def _ready(self):
-        self._handle = self._window.native.Handle.ToInt64()
+        from System import Action
+
         with self._lock, closing(data.Store(self._path)) as store:
             saved = store.settings("window", None)
-        host.enable_resize(self._handle)
-        host.restore_rect(self._handle, saved)
-        host.round_window(self._handle)
+            dock = store.settings("window_dock", None)
+
+        def restore():
+            self._handle = self._window.native.Handle.ToInt64()
+            self._dock = host.CalendarDock(self._window, self._handle, self._dock_changed, self._queue_position)
+            self._dock.restore(saved, dock)
+
+        self._window.native.BeginInvoke(Action(restore))
+
+    def _dock_changed(self):
+        browser = self._window.native.browser.webview.CoreWebView2
+        if browser is not None:
+            browser.ExecuteScriptAsync("window.applyCalendarDock?.(" + json.dumps(self._dock.layout) + ")")
+        self._queue_position()
 
     def _remember_window(self):
         if self._position_timer:
             self._position_timer.cancel()
             self._position_timer = None
-        if self._handle and (rect := host.normal_rect(self._handle)):
+        if self._dock and not self._dock.drag and (rect := host.normal_rect(self._handle)):
             with self._lock, closing(data.Store(self._path)) as store:
-                store.put("window", rect)
+                docked = self._dock.mode != "full"
+                full = self._dock.full_rect if docked else rect
+                if full:
+                    store.put("window", full)
+                store.put("window_dock", dict(self._dock.layout, rect=rect) if docked else None)
 
     def _queue_position(self, *_):
-        if not self._handle:
+        if not self._dock or self._dock.drag:
             return
         if self._position_timer:
             self._position_timer.cancel()

@@ -135,6 +135,7 @@ let phaseSettingsSignature = "";
 let blockClick = 0;
 let messageAction = null;
 let updating = false;
+let dockLayout = { mode: "full", edge: null, revision: -1 }, dockPreviousDay;
 let orderClickTimer, startOrderId;
 const shownReminders = new Set();
 
@@ -198,6 +199,7 @@ async function refresh({ recalc = true } = {}) {
   progress ||= { ...state.settings.progress };
   selected ||= state.today;
   month ||= firstOfMonth(selected);
+  if (state.dock) window.applyCalendarDock(state.dock);
   if (recalc) {
     renderMonth();
     renderTables();
@@ -240,18 +242,27 @@ function weeksFor(value) {
 function eventsOn(day) {
   const reminders = [], nodes = [], schedules = [];
   for (const order of state.orders) {
-    if (order.deadline === day) reminders.push({ order, kind: "正式截稿", mark: "due" });
-    const dayPhases = order.phases.filter((phase) => phaseOn(phase, day));
-    for (const phase of dayPhases) {
+    if (order.deadline === day) reminders.push({ order, kind: "正式截稿", mark: "due", key: order.id + ":due" });
+    const phaseOccurrences = new Map();
+    let hasNode = false;
+    for (const phase of order.phases) {
+      const name = phaseKey(phase.name);
+      const occurrence = (phaseOccurrences.get(name) || 0) + 1;
+      phaseOccurrences.set(name, occurrence);
+      if (!phaseOn(phase, day)) continue;
+      hasNode = true;
       nodes.push({ order, kind: phase.name + (phase.done ? " · 已完成" : "") +
-        (phase.passed ? " · 已通过 ✓" : ""), mark: "phase", phase });
+        (phase.passed ? " · 已通过 ✓" : ""), mark: "phase", phase,
+        key: JSON.stringify([order.id, name, occurrence]) });
     }
     const span = spanOf(order);
-    if (!dayPhases.length && !order.done && span && span[0] <= day && day <= span[1]) {
-      schedules.push({ order, kind: "制作排期", mark: "work" });
+    if (!hasNode && !order.done && span && span[0] <= day && day <= span[1]) {
+      schedules.push({ order, kind: "制作排期", mark: "work", key: order.id + ":work" });
     }
   }
-  return [...reminders, ...nodes, ...schedules];
+  const ranks = new Map((state.agenda_order?.[day] || []).map((key, index) => [key, index]));
+  return [...reminders, ...nodes, ...schedules]
+    .sort((a, b) => (ranks.get(a.key) ?? ranks.size) - (ranks.get(b.key) ?? ranks.size));
 }
 
 function stackRanges(entries) {
@@ -423,11 +434,14 @@ function renderAgenda() {
   $("weekday").textContent = new Intl.DateTimeFormat("zh-CN", { weekday: "long", timeZone: "UTC" }).format(dateAt(selected));
   const agenda = $("agenda-items");
   agenda.replaceChildren();
-  for (const { order, kind, phase } of eventsOn(selected)) {
+  const shownChecks = new Set();
+  const day = selected;
+  for (const { order, kind, phase, mark, key } of eventsOn(selected)) {
     const card = el("button", undefined, "agenda-item");
+    card.dataset.agendaKey = key;
     const node = phase ? { order, phase, index: order.phases.indexOf(phase) } : null;
-    if (node) card.addEventListener("click", (event) => openPhaseMenu(event, node));
-    else bindOrderClick(card, order);
+    if (mark === "due") bindOrderClick(card, order);
+    else bindAgendaClick(card, order, day, node);
     const detail = el("small", [kind, order.client].filter(Boolean).join(" · "));
     if (phase) {
       const dot = el("i", undefined, "agenda-phase-dot");
@@ -442,6 +456,14 @@ function renderAgenda() {
       if (node) openPhaseMenu(event, node);
       else openMenu(event, selected, order);
     });
+    if (mark !== "due" && order.daily_progress?.includes(day) && !shownChecks.has(order.id)) {
+      shownChecks.add(order.id);
+      card.classList.add("daily-marked");
+      const check = el("span", "✓", "daily-check");
+      check.setAttribute("role", "img");
+      check.setAttribute("aria-label", "当天有推进");
+      card.append(check);
+    }
     agenda.append(card);
   }
   if (!agenda.children.length) agenda.append(el("p", "这天没有排单", "empty"));
@@ -450,6 +472,143 @@ function renderAgenda() {
   $("soon-count").textContent = active.filter((order) => order.deadline >= state.today && order.deadline <= days(state.today, 7)).length;
   $("overdue-count").textContent = active.filter((order) => order.deadline && order.deadline < state.today).length;
   renderProgress();
+}
+
+function bindAgendaClick(card, order, day, node) {
+  card.setAttribute("aria-keyshortcuts", "Shift+Enter");
+  card.addEventListener("click", (event) => {
+    if (performance.now() < blockClick) return;
+    clearTimeout(orderClickTimer);
+    const open = () => {
+      if (!card.isConnected || selected !== day) return;
+      if (node) openPhaseMenu(event, node, card);
+      else editOrder(order);
+    };
+    if (!event.detail) open();
+    else if (event.detail === 1) orderClickTimer = setTimeout(open, 500);
+  });
+  card.addEventListener("dblclick", toggle);
+  card.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !event.shiftKey) return;
+    event.preventDefault();
+    if (!event.repeat) toggle();
+  });
+  async function toggle() {
+    if (performance.now() < blockClick) return;
+    clearTimeout(orderClickTimer);
+    closePopup("menu");
+    if (updating || selected !== day) return;
+    const done = order.daily_progress?.includes(day) || false;
+    updating = true;
+    try {
+      await rpc("daily_progress", { id: order.id, day, done: !done });
+      await refresh();
+      notify(done ? "已取消当天推进" : "已记录当天推进");
+    } catch (error) { notify(error.message); }
+    finally { updating = false; }
+  }
+}
+
+const agendaList = $("agenda-items");
+let agendaDrag;
+
+agendaList.addEventListener("selectstart", (event) => event.preventDefault());
+agendaList.addEventListener("dragstart", (event) => event.preventDefault());
+agendaList.addEventListener("pointerdown", (event) => {
+  blockClick = 0;
+  const card = event.target.closest(".agenda-item");
+  if (!card || event.button !== 0 || updating || agendaDrag || agendaList.children.length < 2) return;
+  agendaDrag = { card, id: event.pointerId, day: selected, x: event.clientX, y: event.clientY,
+    original: [...agendaList.children] };
+});
+
+window.addEventListener("pointermove", (event) => {
+  const drag = agendaDrag;
+  if (!drag || event.pointerId !== drag.id) return;
+  if (!drag.visual) {
+    if (Math.abs(event.clientY - drag.y) < 6) return;
+    clearTimeout(orderClickTimer);
+    hideOrderNote();
+    closePopup("menu");
+    drag.visual = createDragVisual(drag.card);
+    agendaList.setPointerCapture(drag.id);
+  }
+  drag.visual.x = event.clientX;
+  drag.visual.y = event.clientY;
+  drag.visual.frame ||= requestAnimationFrame(() => paintAgendaDrag(drag));
+});
+
+function paintAgendaDrag(drag) {
+  const { visual, card } = drag;
+  visual.frame = 0;
+  const { bounds, x, y } = visual;
+  placeDragVisual(visual, bounds.left + x - drag.x, bounds.top + y - drag.y, bounds.width);
+  const scrollArea = dockLayout.mode === "agenda" ? $("dock-agenda") : document.scrollingElement;
+  const viewport = dockLayout.mode === "agenda" ? scrollArea.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+  const nearTop = y < viewport.top + 34, nearBottom = y > viewport.bottom - 34;
+  if (nearTop || nearBottom) {
+    const before = scrollArea.scrollTop;
+    scrollArea.scrollTop += nearTop ? -10 : 10;
+    if (scrollArea.scrollTop !== before) visual.frame = requestAnimationFrame(() => paintAgendaDrag(drag));
+  }
+  const peers = [...agendaList.children].filter((item) => item !== card);
+  const center = bounds.top + y - drag.y + bounds.height / 2 - agendaList.getBoundingClientRect().top;
+  const next = peers.find((item) => center < item.offsetTop + item.offsetHeight / 2) || null;
+  if (card.nextElementSibling === next) return;
+  const positions = peers.map((item) => item.getBoundingClientRect().top);
+  agendaList.insertBefore(card, next);
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  peers.forEach((item, index) => {
+    item.getAnimations().forEach((animation) => animation.cancel());
+    const shift = positions[index] - item.getBoundingClientRect().top;
+    if (shift) item.animate([{ transform: "translateY(" + shift + "px)" }, { transform: "none" }],
+      { duration: 150, easing: "ease-out" });
+  });
+}
+
+function finishAgendaDrag(canceled) {
+  const drag = agendaDrag;
+  agendaDrag = null;
+  if (!drag?.visual) return;
+  const { visual, day, original } = drag;
+  blockClick = performance.now() + 160;
+  cancelAnimationFrame(visual.frame);
+  visual.preview.remove();
+  visual.source.classList.remove("drag-source");
+  if (agendaList.hasPointerCapture(drag.id)) agendaList.releasePointerCapture(drag.id);
+  if (selected !== day) return;
+  if (canceled) { agendaList.replaceChildren(...original); return; }
+  const keys = [...agendaList.children].map((card) => card.dataset.agendaKey);
+  if (keys.every((key, index) => key === original[index].dataset.agendaKey)) return;
+  state.agenda_order ||= {};
+  const previous = state.agenda_order[day];
+  state.agenda_order[day] = keys;
+  updating = true;
+  rpc("agenda_order", { day, keys }).then(() => {
+    if (selected === day) renderAgenda();
+  }).catch((error) => {
+    if (previous) state.agenda_order[day] = previous;
+    else delete state.agenda_order[day];
+    if (selected === day) agendaList.replaceChildren(...original);
+    notify(error.message);
+  }).finally(() => { updating = false; });
+}
+
+window.addEventListener("pointerup", (event) => {
+  if (event.pointerId !== agendaDrag?.id) return;
+  if (agendaDrag.visual) {
+    const visual = agendaDrag.visual;
+    cancelAnimationFrame(visual.frame);
+    visual.x = event.clientX;
+    visual.y = event.clientY;
+    paintAgendaDrag(agendaDrag);
+  }
+  finishAgendaDrag(false);
+});
+for (const type of ["pointercancel", "lostpointercapture"]) {
+  window.addEventListener(type, (event) => {
+    if (event.pointerId === agendaDrag?.id) finishAgendaDrag(true);
+  });
 }
 
 function progressCard(label, completed, total, description) {
@@ -628,6 +787,24 @@ for (const type of ["mousedown", "auxclick"]) {
     if (event.button === 1 && event.target.closest(".phase-chip")) event.preventDefault();
   });
 }
+
+function createDragVisual(source) {
+  const preview = source.cloneNode(true);
+  preview.classList.add("drag-preview");
+  preview.inert = true;
+  const bounds = source.getBoundingClientRect();
+  source.classList.add("drag-source");
+  document.body.append(preview);
+  return { source, preview, bounds };
+}
+
+function placeDragVisual({ preview, bounds }, left, top, width) {
+  preview.style.width = width + "px";
+  preview.style.height = bounds.height + "px";
+  preview.style.transform = "translate3d(" + left + "px," + top + "px,0)";
+  preview.style.visibility = "visible";
+}
+
 window.addEventListener("pointermove", (event) => {
   if (!gesture || gesture.id !== event.pointerId) return;
   const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
@@ -635,24 +812,43 @@ window.addEventListener("pointermove", (event) => {
   if (!gesture.moved) {
     hideOrderNote();
     gesture.moved = true;
-    gesture.bar?.classList.add("dragging");
-    gesture.node?.chip.classList.add("dragging");
     board.setPointerCapture(event.pointerId);
+    const source = gesture.node?.chip || gesture.bar;
+    if (source) gesture.visual = createDragVisual(source);
   }
-  if (gesture.bar || gesture.node) {
-    const cell = hitDay(event.clientX, event.clientY);
-    if (gesture.target !== cell) {
-      gesture.target = cell;
-      for (const highlighted of board.querySelectorAll(".drop-target")) highlighted.classList.remove("drop-target");
-      if (cell && gesture.node) {
-        const { date, end } = phaseDragDates(gesture, cell.dataset.day);
-        for (const day of board.querySelectorAll(".day")) {
-          if (date <= day.dataset.day && day.dataset.day <= end) day.classList.add("drop-target");
-        }
-      } else cell?.classList.add("drop-target");
-    }
-  }
+  if (!gesture.visual) return;
+  const drag = gesture;
+  drag.visual.x = event.clientX;
+  drag.visual.y = event.clientY;
+  drag.visual.frame ||= requestAnimationFrame(() => paintDrag(drag));
 });
+
+function paintDrag(drag) {
+  const { bounds, x, y } = drag.visual;
+  drag.visual.frame = 0;
+  const dx = x - drag.x, dy = y - drag.y;
+  const left = drag.edge === "end" ? Math.min(bounds.left, bounds.right + dx - 10) : bounds.left + dx;
+  const right = drag.edge === "start" ? Math.max(bounds.right, left + 10) : bounds.right + dx;
+  placeDragVisual(drag.visual, left, bounds.top + dy, right - left);
+
+  const cell = hitDay(x, y);
+  if (drag.target === cell) return;
+  drag.target = cell;
+  for (const highlighted of board.querySelectorAll(".drop-target")) highlighted.classList.remove("drop-target");
+  if (!cell) return;
+  const target = cell.dataset.day;
+  let range;
+  if (drag.node) {
+    const { date, end } = phaseDragDates(drag, target);
+    range = [date, end];
+  } else {
+    range = spanOf({ ...drag.order, ...orderDragDates(drag, target) });
+  }
+  if (!range) return;
+  for (const day of board.querySelectorAll(".day")) {
+    if (range[0] <= day.dataset.day && day.dataset.day <= range[1]) day.classList.add("drop-target");
+  }
+}
 
 function phaseDragDates(drag, target) {
   const { phase } = drag.node;
@@ -663,46 +859,60 @@ function phaseDragDates(drag, target) {
   };
 }
 
+function orderDragDates(drag, target) {
+  const delta = dayDistance(drag.anchor, target);
+  const [from, to] = spanOf(drag.order);
+  return {
+    start: drag.edge === "end" ? drag.order.start : days(from, delta),
+    end: drag.edge === "start" ? drag.order.end : days(to, delta),
+  };
+}
+
+function clearDrag(drag) {
+  for (const highlighted of board.querySelectorAll(".drop-target")) highlighted.classList.remove("drop-target");
+  drag.visual?.preview.remove();
+  drag.visual?.source.classList.remove("drag-source");
+}
+
 function endDrag(event, canceled) {
   if (!gesture || gesture.id !== event.pointerId) return;
   const drag = gesture;
   gesture = null;
   if (!drag.moved) return;
   blockClick = performance.now() + 160;
-  for (const highlighted of board.querySelectorAll(".drop-target")) highlighted.classList.remove("drop-target");
-  drag.bar?.classList.remove("dragging");
-  drag.node?.chip.classList.remove("dragging");
-  if (canceled) return;
+  if (drag.visual?.frame) cancelAnimationFrame(drag.visual.frame);
+  if (board.hasPointerCapture(drag.id)) board.releasePointerCapture(drag.id);
+  if (canceled) { clearDrag(drag); return; }
+  const finish = () => { clearDrag(drag); updating = false; };
   if (drag.node) {
     const target = hitDay(event.clientX, event.clientY)?.dataset.day;
     if (target && target !== drag.anchor) {
       const { date, end } = phaseDragDates(drag, target);
-      if (end < date) { notify("节点结束日不能早于开始日。"); return; }
+      if (end < date) { clearDrag(drag); notify("节点结束日不能早于开始日。"); return; }
       updating = true;
       updatePhase(drag.node, { date, end }, { select: target, feedback: drag.edge ? "节点区间已更新" : "节点已移动" })
-        .finally(() => { updating = false; });
-    }
+        .finally(finish);
+    } else clearDrag(drag);
     return;
   }
   if (!drag.order) {
     const x = event.clientX - drag.x, y = event.clientY - drag.y;
     if (Math.abs(x) >= 55 && Math.abs(x) > Math.abs(y) * 1.25) moveMonth(x < 0 ? 1 : -1);
+    clearDrag(drag);
     return;
   }
   const target = hitDay(event.clientX, event.clientY)?.dataset.day;
-  if (!target || target === drag.anchor) return;
-  const delta = Math.round((dateAt(target) - dateAt(drag.anchor)) / 86400000);
-  const [from, to] = spanOf(drag.order);
-  const start = drag.edge === "end" ? drag.order.start : days(from, delta);
-  const end = drag.edge === "start" ? drag.order.end : days(to, delta);
-  if (start && end && start > end) { notify("制作结束不能早于开始。"); return; }
+  if (!target || target === drag.anchor) { clearDrag(drag); return; }
+  const { start, end } = orderDragDates(drag, target);
+  if (start && end && start > end) { clearDrag(drag); notify("制作结束不能早于开始。"); return; }
   updating = true;
   rpc("schedule", { id: drag.order.id, previous: [drag.order.start, drag.order.end], start, end })
     .then(() => refresh()).then(() => notify("制作区间已更新"))
-    .catch((error) => notify(error.message)).finally(() => { updating = false; });
+    .catch((error) => notify(error.message)).finally(finish);
 }
 window.addEventListener("pointerup", (event) => endDrag(event, false));
 window.addEventListener("pointercancel", (event) => endDrag(event, true));
+board.addEventListener("lostpointercapture", (event) => endDrag(event, true));
 board.addEventListener("click", (event) => {
   if (performance.now() < blockClick) return;
   const node = phaseAt(event.target);
@@ -747,7 +957,7 @@ function placePopup(popup, owner, x, y) {
 
 function closePopup(name) { $(name).hidden = true; }
 
-function openPhaseMenu(event, target) {
+function openPhaseMenu(event, target, anchor = event.currentTarget) {
   event.preventDefault();
   const { order, phase } = target;
   const menu = $("menu");
@@ -768,7 +978,7 @@ function openPhaseMenu(event, target) {
     ], () => updatePhase(target, {}, { remove: true, feedback: "节点已删除" }), "删除节点"), "delete-action"),
     el("p", "拖两端调整区间，拖中间移动", "menu-title")
   );
-  const { left, bottom } = event.currentTarget.getBoundingClientRect();
+  const { left, bottom } = anchor.getBoundingClientRect();
   placePopup(menu, null, event.clientX || left, event.clientY || bottom);
 }
 
@@ -859,6 +1069,7 @@ function phaseFormError(message) {
 }
 
 function openCustomPhase(order, day, existing = null) {
+  expandDockForEditor();
   customTarget = { order, existing };
   $("custom-phase-title").textContent = existing ? "编辑节点" : "自定义节点";
   $("custom-phase-submit").textContent = existing ? "保存节点" : "设置节点";
@@ -999,6 +1210,7 @@ function showFormError(message) {
 
 function editOrder(order = null, defaults = {}, focusField = "title") {
   if ($("editor").open) return;
+  expandDockForEditor();
   clearTimeout(orderClickTimer);
   startOrderId = null;
   markStartOrder();
@@ -1269,7 +1481,7 @@ function showMessage(title, content, acknowledge = null, label = "已查看") {
 }
 
 function updateAlerts() {
-  if (!state?.settings.popup || $("editor").open || $("message").open || $("custom-phase").open) return;
+  if (!state?.settings.popup || dockLayout.mode === "rail" || $("editor").open || $("message").open || $("custom-phase").open) return;
   const known = new Set([...state.seen, ...shownReminders]);
   const next = state.reminders.filter((entry) => !known.has(entry[1]));
   if (!next.length) return;
@@ -1373,23 +1585,68 @@ $("phase-shortcut-form").addEventListener("submit", async (event) => {
     notify("节点拖动快捷键已保存");
   } catch (error) { notify(error.message); }
 });
+function windowCommand(mode) {
+  return rpc("window", { mode }).catch((error) => notify(error.message));
+}
+
+function expandDockForEditor() {
+  if (dockLayout.mode !== "full") windowCommand("undock");
+}
+
+window.applyCalendarDock = (layout) => {
+  if (layout.revision <= dockLayout.revision) return;
+  const previous = dockLayout.mode;
+  const before = dockLayout;
+  dockLayout = layout;
+  if (layout.mode === before.mode && layout.edge === before.edge) return;
+  const root = document.documentElement;
+  root.dataset.dockMode = layout.mode;
+  root.dataset.dockEdge = layout.edge || "";
+  $("dock-panel").hidden = layout.mode !== "agenda";
+  $("dock-rail").hidden = layout.mode !== "rail";
+  $("dock-collapse").textContent = layout.edge === "left" ? "‹" : "›";
+  $("dock-rail").textContent = layout.edge === "left" ? "›" : "‹";
+  const agenda = $("agenda-card");
+  if (layout.mode === "full") {
+    document.querySelector("#page-calendar .sidebar").prepend(agenda);
+    if (state && dockPreviousDay) selectDay(dockPreviousDay);
+    dockPreviousDay = null;
+  } else if (previous === "full") {
+    $("dock-agenda").append(agenda);
+    if (state) {
+      dockPreviousDay = selected;
+      selectDay(state.today);
+    }
+  }
+  hideOrderNote();
+};
+
 for (const button of document.querySelectorAll("[data-window]")) {
-  button.addEventListener("click", () => rpc("window", { mode: button.dataset.window }).catch((error) => notify(error.message)));
+  button.addEventListener("click", () => windowCommand(button.dataset.window));
 }
 $("titlebar").addEventListener("dblclick", (event) => {
-  if (event.target === $("titlebar")) rpc("window", { mode: "maximize" }).catch((error) => notify(error.message));
+  if (event.target === $("titlebar")) windowCommand("maximize");
 });
-let titlePress = null;
-$("titlebar").addEventListener("pointerdown", (event) => {
-  if (event.target === $("titlebar") && event.button === 0) {
-    titlePress = { id: event.pointerId, x: event.clientX, y: event.clientY };
-  }
+let titlePress = null, windowDragged = false;
+for (const region of [$("titlebar"), $("dock-grip"), $("dock-rail")]) {
+  region.addEventListener("pointerdown", (event) => {
+    windowDragged = false;
+    if (event.target === region && event.button === 0) {
+      titlePress = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      region.setPointerCapture(event.pointerId);
+    }
+  });
+}
+$("dock-collapse").addEventListener("click", () => windowCommand("toggle_dock"));
+$("dock-rail").addEventListener("click", (event) => {
+  if (!event.detail || !windowDragged) windowCommand("toggle_dock");
 });
 window.addEventListener("pointermove", (event) => {
   if (!titlePress || event.pointerId !== titlePress.id || !(event.buttons & 1)) return;
   if (Math.hypot(event.clientX - titlePress.x, event.clientY - titlePress.y) < 4) return;
   titlePress = null;
-  rpc("window", { mode: "drag" }).catch((error) => notify(error.message));
+  windowDragged = true;
+  windowCommand("drag");
 });
 for (const type of ["pointerup", "pointercancel", "blur"]) {
   window.addEventListener(type, () => { titlePress = null; });
@@ -1427,7 +1684,7 @@ document.addEventListener("keydown", async (event) => {
   if (event.ctrlKey && !event.altKey && (key === "z" || (key === "y" && !event.shiftKey))) {
     if (event.target.closest?.("input,textarea,select,[contenteditable]") || document.querySelector("dialog[open]")) return;
     event.preventDefault();
-    if (event.repeat || updating || gesture || !state) return;
+    if (event.repeat || updating || gesture || agendaDrag || !state) return;
     clearTimeout(orderClickTimer);
     updating = true;
     try {
@@ -1445,6 +1702,8 @@ document.addEventListener("keydown", async (event) => {
     return;
   }
   if (event.key !== "Escape") return;
+  if (gesture) endDrag({ pointerId: gesture.id }, true);
+  if (agendaDrag) finishAgendaDrag(true);
   clearTimeout(orderClickTimer);
   if (startOrderId != null) {
     startOrderId = null;
@@ -1462,7 +1721,7 @@ async function boot() {
     await refresh();
     fillSettings();
     setInterval(() => {
-      if (!gesture && !updating) refresh().catch((error) => notify(error.message));
+      if (!gesture && !agendaDrag && !updating) refresh().catch((error) => notify(error.message));
     }, 60000);
   } catch (error) { notify(error.message); }
 }

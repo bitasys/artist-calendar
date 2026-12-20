@@ -20,6 +20,12 @@
       <button data-window="close" class="quiet" aria-label="关闭窗口">×</button>
     </div>
   </header>
+  <aside id="dock-panel" hidden aria-label="停靠的当天安排">
+    <div id="dock-grip" aria-label="拖动当天安排面板"></div>
+    <div id="dock-agenda"></div>
+    <button id="dock-collapse" type="button" aria-label="收起当天安排"></button>
+  </aside>
+  <button id="dock-rail" type="button" hidden aria-label="展开当天安排"></button>
   <div class="shell">
     <header class="top">
       <nav class="segments" aria-label="主导航">
@@ -57,7 +63,7 @@
           <div class="legend"><span><i class="sample-bar"></i>制作区间</span><span><i class="sample-dot"></i>正式截稿</span><span><i class="sample-node"></i>制作节点</span></div>
         </article>
         <aside class="sidebar">
-          <article class="card agenda">
+          <article class="card agenda" id="agenda-card">
             <div class="agenda-head"><div><div id="weekday" class="muted"></div><h2 id="agenda-date"></h2></div><button class="small" id="add-on-day" aria-label="为选中日期新建订单">＋</button></div>
             <div id="agenda-items"></div>
           </article>
