@@ -723,9 +723,11 @@ function moveMonth(direction) {
 }
 
 function hitDay(x, y) {
-  const week = Array.from($("board").children).find((row) => {
-    const bounds = row.getBoundingClientRect();
-    return x >= bounds.left && x < bounds.right && y >= bounds.top - 2 && y < bounds.bottom + 2;
+  const bounds = board.getBoundingClientRect();
+  if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return null;
+  const week = Array.from(board.children).find((row) => {
+    const next = row.nextElementSibling;
+    return !next || y < (row.getBoundingClientRect().bottom + next.getBoundingClientRect().top) / 2;
   });
   if (!week) return null;
   const cells = Array.from(week.querySelectorAll(".day"));
@@ -823,9 +825,66 @@ window.addEventListener("pointermove", (event) => {
   drag.visual.frame ||= requestAnimationFrame(() => paintDrag(drag));
 });
 
+function trackPhasePointer(drag) {
+  const { x, y } = drag.visual;
+  const box = board.getBoundingClientRect();
+  const side = y < box.top || y >= box.bottom || x < box.left - 16 || x > box.right + 16
+    ? 0 : x <= box.left + 24 ? -1 : x >= box.right - 24 ? 1 : 0;
+  if (side !== drag.side) {
+    clearTimeout(drag.turnTimer);
+    drag.side = side;
+    drag.turned = false;
+    if (side) drag.turnTimer = setTimeout(() => {
+      if (gesture !== drag) return;
+      drag.originMonth ||= month;
+      month = monthAt(month, side);
+      drag.turned = true;
+      renderMonth();
+      drag.visual.frame ||= requestAnimationFrame(() => paintDrag(drag));
+    }, 650);
+  }
+  if (!drag.tip) {
+    drag.tip = el("div", "", "phase-pointer");
+    drag.tip.style.setProperty("--phase-color", drag.node.chip.style.getPropertyValue("--phase-color"));
+    document.body.append(drag.tip);
+  }
+  const cell = hitDay(x, y);
+  if (drag.focusDay !== cell) {
+    drag.focusDay?.classList.remove("phase-focus");
+    cell?.classList.add("phase-focus");
+    drag.focusDay = cell;
+  }
+  let label = "移回日期格";
+  if (cell) {
+    const { date, end } = phaseDragDates(drag, cell.dataset.day);
+    const short = value => value.slice(5).replace("-", "/");
+    label = end < date ? "结束日早于开始日" :
+      short(date) + " – " + short(end) + " · " + (dayDistance(date, end) + 1) + " 天";
+  }
+  const hint = !side ? "" : drag.turned ? "已翻月 · 移入日期格" :
+    side < 0 ? "停留翻到上月" : "停留翻到下月";
+  const text = drag.node.phase.name + "  " + label + (hint ? "  ·  " + hint : "");
+  if (drag.tip.textContent !== text) drag.tip.textContent = text;
+  drag.tip.classList.toggle("turning", Boolean(side && !drag.turned));
+  const left = Math.max(4, Math.min(x + 12, innerWidth - drag.tip.offsetWidth - 6));
+  drag.tip.style.transform = "translate3d(" + left + "px," + (y < 52 ? y + 18 : y - 45) + "px,0)";
+  return cell;
+}
+
 function paintDrag(drag) {
   const { bounds, x, y } = drag.visual;
   drag.visual.frame = 0;
+  if (drag.node) {
+    const scroll = document.scrollingElement;
+    const before = scroll.scrollTop;
+    if (y < 32 || y > innerHeight - 32) scroll.scrollTop += y < 32 ? -9 : 9;
+    if (scroll.scrollTop !== before) drag.visual.frame = requestAnimationFrame(() => paintDrag(drag));
+    const cell = trackPhasePointer(drag);
+    if (drag.edge) {
+      paintPhaseResize(drag, cell);
+      return;
+    }
+  }
   const dx = x - drag.x, dy = y - drag.y;
   const left = drag.edge === "end" ? Math.min(bounds.left, bounds.right + dx - 10) : bounds.left + dx;
   const right = drag.edge === "start" ? Math.max(bounds.right, left + 10) : bounds.right + dx;
@@ -850,6 +909,97 @@ function paintDrag(drag) {
   }
 }
 
+function phasePreviewTop(week, drag, first, last) {
+  const { order, index } = drag.node;
+  const bars = [...week.querySelectorAll('.bar[data-order="' + order.id + '"]')];
+  // A node may occupy a secondary lane, or be detached from the work period.
+  const chip = bars.map(bar => bar.querySelector('.phase-chip[data-phase-index="' + index + '"]')).find(Boolean);
+  if (chip) return chip.getBoundingClientRect().top;
+  const bar = bars.find(item => !item.classList.contains("detached-node"));
+  if (bar) return bar.getBoundingClientRect().top + bar.clientTop + 2;
+  // Outside the work period, use a free lane instead of covering another order.
+  const rows = getComputedStyle(week).gridTemplateRows.split(" ").map(parseFloat);
+  const start = 1 + Number(week.style.getPropertyValue("--deadline-rows"));
+  const occupied = new Set([...week.querySelectorAll(".bar")]
+    .filter(item => Number(item.style.gridColumnStart) <= Number(last.style.gridColumn) &&
+      Number(item.style.gridColumnEnd) > Number(first.style.gridColumn))
+    .map(item => Number(item.style.gridRowStart) - 1));
+  let lane = start;
+  while (lane < rows.length - 1 && occupied.has(lane)) lane++;
+  const gap = parseFloat(getComputedStyle(week).rowGap);
+  const top = rows.slice(0, lane).reduce((sum, height) => sum + height + gap, 0);
+  return week.getBoundingClientRect().top + Math.min(top + 3, week.clientHeight - drag.visual.bounds.height);
+}
+
+function stretchPhaseEdge(drag) {
+  const segment = drag.liveSegment;
+  if (!segment) return;
+  const { preview, left, right, top } = segment;
+  const { bounds, x } = drag.visual;
+  const start = drag.edge === "start";
+  const grip = bounds[start ? "left" : "right"] - drag.x;
+  const from = start ? Math.min(x + grip, right - 22) : left;
+  const to = start ? right : Math.max(x + grip, left + 22);
+  placeDragVisual({ preview, bounds }, from, top, to - from);
+  segment.width = to - from;
+}
+
+function settlePhaseEdge(drag) {
+  if (!drag.liveSegment || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const { order, index } = drag.node;
+  const handle = board.querySelector('.bar[data-order="' + order.id + '"] .phase-chip[data-phase-index="' +
+    index + '"] [data-phase-edge="' + drag.edge + '"]');
+  const chip = handle?.closest(".phase-chip");
+  if (!chip) return;
+  const width = chip.getBoundingClientRect().width;
+  if (!width) return;
+  const origin = drag.edge === "start" ? "right center" : "left center";
+  const initial = Math.max(.3, Math.min(1.7, drag.liveSegment.width / width));
+  chip.animate([{ transform: "scaleX(" + initial + ")", transformOrigin: origin },
+    { transform: "scaleX(1)", transformOrigin: origin }],
+    { duration: 270, easing: "cubic-bezier(.2, 1.55, .38, 1)" });
+}
+
+function paintPhaseResize(drag, cell) {
+  const visual = drag.visual;
+  if (drag.target === cell && drag.scrollY === window.scrollY) return stretchPhaseEdge(drag);
+  drag.liveSegment = null;
+  drag.target = cell;
+  drag.scrollY = window.scrollY;
+  visual.parts ||= [visual.preview];
+  const range = cell && phaseDragDates(drag, cell.dataset.day);
+  let count = 0;
+  for (const week of board.children) {
+    const cells = [...week.querySelectorAll(".day")].filter((day) => {
+      const active = Boolean(range && range.date <= day.dataset.day && day.dataset.day <= range.end);
+      day.classList.toggle("drop-target", active);
+      return active;
+    });
+    if (!cells.length) continue;
+    if (!visual.parts[count]) {
+      const part = visual.preview.cloneNode(true);
+      document.body.append(part);
+      visual.parts.push(part);
+    }
+    const preview = visual.parts[count++];
+    const first = cells[0], last = cells.at(-1);
+    const left = first.getBoundingClientRect(), right = last.getBoundingClientRect();
+    for (const handle of preview.querySelectorAll(".phase-handle")) {
+      const start = handle.dataset.phaseEdge === "start";
+      handle.style.display = (start ? first.dataset.day === range.date : last.dataset.day === range.end) ? "" : "none";
+    }
+    preview.classList.add("phase-segment");
+    const top = phasePreviewTop(week, drag, first, last);
+    if (cells.includes(cell)) {
+      drag.liveSegment = { preview, left: left.left + 3, right: right.right - 3, top };
+      stretchPhaseEdge(drag);
+    } else {
+      placeDragVisual({ preview, bounds: visual.bounds }, left.left + 3, top, right.right - left.left - 6);
+    }
+  }
+  for (const part of visual.parts.slice(count)) part.style.visibility = "hidden";
+}
+
 function phaseDragDates(drag, target) {
   const { phase } = drag.node;
   const delta = dayDistance(drag.anchor, target);
@@ -869,7 +1019,14 @@ function orderDragDates(drag, target) {
 }
 
 function clearDrag(drag) {
+  drag.tip?.remove();
+  drag.focusDay?.classList.remove("phase-focus");
+  if (drag.originMonth && !drag.committed) {
+    month = drag.originMonth;
+    renderMonth();
+  }
   for (const highlighted of board.querySelectorAll(".drop-target")) highlighted.classList.remove("drop-target");
+  for (const part of drag.visual?.parts || []) part.remove();
   drag.visual?.preview.remove();
   drag.visual?.source.classList.remove("drag-source");
 }
@@ -879,6 +1036,7 @@ function endDrag(event, canceled) {
   const drag = gesture;
   gesture = null;
   if (!drag.moved) return;
+  clearTimeout(drag.turnTimer);
   blockClick = performance.now() + 160;
   if (drag.visual?.frame) cancelAnimationFrame(drag.visual.frame);
   if (board.hasPointerCapture(drag.id)) board.releasePointerCapture(drag.id);
@@ -891,8 +1049,12 @@ function endDrag(event, canceled) {
       if (end < date) { clearDrag(drag); notify("节点结束日不能早于开始日。"); return; }
       updating = true;
       updatePhase(drag.node, { date, end }, { select: target, feedback: drag.edge ? "节点区间已更新" : "节点已移动" })
+        .then(saved => { drag.committed = saved; if (saved) settlePhaseEdge(drag); })
         .finally(finish);
-    } else clearDrag(drag);
+    } else {
+      clearDrag(drag);
+      if (target === drag.anchor) settlePhaseEdge(drag);
+    }
     return;
   }
   if (!drag.order) {
@@ -995,6 +1157,7 @@ async function updatePhase({ order, index, phase }, changes, options = {}) {
     }
     await refresh();
     notify(feedback || "节点已保存");
+    return true;
   } catch (error) {
     if (dialog) phaseFormError(error.message);
     else notify(error.message);

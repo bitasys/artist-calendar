@@ -180,3 +180,12 @@ dialog::backdrop{background:color-mix(in srgb,var(--backdrop) 47%,transparent)}
 @media(max-width:950px){.calendar-layout.has-progress{grid-template-columns:minmax(140px,157px) minmax(0,1fr) minmax(150px,177px)}.progress{padding:9px}.progress-card{padding:6px;gap:5px}.ring{width:41px;height:41px}.ring::after{inset:4px}.ring>b{font-size:.72rem}}
 @media(max-width:790px){.calendar-layout.has-progress{grid-template-columns:minmax(135px,160px) minmax(0,1fr);grid-template-areas:"progress calendar" "details details"}.calendar-layout.has-progress>.sidebar{grid-template-columns:1fr 1fr}}
 @media(max-width:620px){.calendar-layout,.calendar-layout.has-progress{grid-template-columns:minmax(0,1fr);grid-template-areas:"calendar" "details"}.calendar-layout.has-progress{grid-template-areas:"progress" "calendar" "details"}.progress{min-height:0}#progress-content{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.progress-switch{max-width:170px;margin-bottom:0}.top .segments{order:0;width:auto}.top{flex-wrap:wrap}.top-actions{margin-left:auto}}
+
+.phase-pointer{position:fixed;top:0;left:0;z-index:95;pointer-events:none;max-width:95vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:7px 12px;border-radius:9px;border-left:5px solid var(--phase-color);background:var(--raised);color:var(--ink);font-size:13px;font-weight:650;box-shadow:0 3px 15px #0003;will-change:transform}
+.phase-pointer.turning::after{content:"";position:absolute;bottom:0;left:0;width:100%;height:3px;background:var(--accent);transform-origin:left;animation:phase-turn .65s linear}
+@keyframes phase-turn{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+#board .day.phase-focus{box-shadow:inset 0 0 0 2px var(--accent);background:color-mix(in srgb,var(--accent) 23%,var(--day))}
+@media(prefers-reduced-motion:no-preference){
+  .phase-chip.drag-preview.phase-segment{animation:phase-appear .13s ease-out}
+  @keyframes phase-appear{from{opacity:.3}to{opacity:1}}
+}

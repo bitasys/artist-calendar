@@ -113,15 +113,12 @@ def reminders_for(orders, day, offsets):
         for name, due, lead_times in milestones:
             remaining = (date.fromisoformat(due) - day).days
             if remaining <= 0:
-                marker = str(remaining)
                 status = f"已逾期 {-remaining} 天" if remaining < 0 else "今天到期"
             else:
-                eligible = [offset for offset in lead_times if offset >= remaining]
-                if not eligible:
+                if remaining > max(lead_times, default=0):
                     continue
-                marker = str(min(eligible))
                 status = f"还剩 {remaining} 天"
-            key = f'{order["id"]}|{name}|{due}|{marker}'
+            key = f'{order["id"]}|{name}|{due}|{day.isoformat()}'
             notices.append((remaining, key, f'{order["title"]} · {name} · {due} · {status}', order["id"]))
     return sorted(notices)
 
