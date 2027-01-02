@@ -124,7 +124,7 @@ class CalendarAPI:
             "state": self._snapshot, "save": self._save, "schedule": self._schedule,
             "set_start": self._set_start, "undo_order": self._undo_order, "redo_order": self._redo_order,
             "history": self._history, "color": self._color, "settings": self._settings,
-            "daily_progress": self._daily_progress,
+            "daily_progress": self._daily_progress, "order_done": self._order_done,
             "agenda_order": self._agenda_order,
             "agent_list": self._agent_list, "agent_apply": self._agent_apply,
             "agent_revision": lambda store, _: store.settings("agent_revision", 0),
@@ -140,7 +140,7 @@ class CalendarAPI:
         try:
             with self._lock, closing(data.Store(self._path)) as store:
                 if action in {"save", "schedule", "set_start", "undo_order", "redo_order", "color",
-                              "daily_progress", "agenda_order", "phase", "phase_update", "deleted",
+                              "daily_progress", "order_done", "agenda_order", "phase", "phase_update", "deleted",
                               "agent_apply", "phase_color"}:
                     with store.atomic():
                         return {"value": handlers[action](store, payload or {})}
@@ -163,12 +163,14 @@ class CalendarAPI:
             "today": today.isoformat(),
             "agent_revision": store.settings("agent_revision", 0),
             "agenda_order": store.settings("agenda_order", {}),
+            "next_order_color": new_order_color(store, legacy_colors),
             "dock": self._dock.layout if self._dock else {"mode": "full", "edge": None, "revision": 0},
             "recent_phases": recent_phase_names(store, ()),
             "phase_colors": phase_colors(store),
             "settings": {
                 "reminders": offsets, "capacity": capacity,
                 "popup": store.settings("popup", True), "pin": store.settings("pin", False),
+                "completion_fireworks": store.settings("completion_fireworks", True),
                 "startup": host.startup_enabled(),
                 "appearance": store.settings("appearance", {"preset": "ivory", "mode": "day", "overrides": {}}),
                 "progress": store.settings("progress", {"expanded": True, "tab": "work"}),
@@ -198,10 +200,8 @@ class CalendarAPI:
             if name and due:
                 if len(name) > 40:
                     raise ValueError("节点名称最多 40 个字。")
-                item = {"name": name, "done": bool(phase.get("done"))}
+                item = {"name": name, "done": data.phase_done(phase)}
                 set_phase_dates(item, due, str(phase.get("end") or ""))
-                if phase.get("passed"):
-                    item["passed"] = True
                 values["phases"].append(item)
             elif due:
                 raise ValueError("请给自定义节点填写名称。")
@@ -274,6 +274,17 @@ class CalendarAPI:
         store.save_order(order, order["id"])
 
     @staticmethod
+    def _order_done(store, payload):
+        order = find_order(store, payload.get("id"))
+        if payload.get("expected_revision") != order_revision(order):
+            raise ValueError("订单已变更，请重新选择。")
+        done = payload.get("done")
+        if not isinstance(done, bool):
+            raise ValueError("请选择订单完成状态。")
+        data.set_order_done(order, done)
+        store.save_order(order, order["id"])
+
+    @staticmethod
     def _undo_order(store, _payload):
         return store.replay_order()
 
@@ -308,9 +319,8 @@ class CalendarAPI:
         if type(index) is not int or not 0 <= index < len(order["phases"]):
             raise ValueError("这个节点已变更，请重新选择。")
         phase = order["phases"][index]
-        if (phase["name"], phase["date"], phase.get("end", ""), bool(phase["done"]), bool(phase.get("passed"))) != (
+        if (phase["name"], phase["date"], phase.get("end", ""), phase["done"]) != (
             data.phase_name(str(expected.get("name") or "")), expected.get("date"), expected.get("end", ""), expected.get("done"),
-            bool(expected.get("passed"))
         ):
             raise ValueError("这个节点已变更，请重新选择。")
         extras = None
@@ -329,11 +339,6 @@ class CalendarAPI:
                 set_phase_dates(phase, str(changes.get("date", phase["date"]) or ""), changes.get("end"))
             if "done" in changes:
                 phase["done"] = bool(changes["done"])
-            if "passed" in changes:
-                if changes["passed"]:
-                    phase["passed"] = True
-                else:
-                    phase.pop("passed", None)
         store.save_order(order, order["id"], settings=extras)
         return phase
 
@@ -476,6 +481,8 @@ class CalendarAPI:
         store.put("reminders", sorted(offsets, reverse=True))
         store.put("capacity", capacity or "")
         store.put("popup", bool(payload.get("popup")))
+        if "completion_fireworks" in payload:
+            store.put("completion_fireworks", bool(payload["completion_fireworks"]))
 
     def _pin(self, store, payload):
         value = bool(payload.get("enabled"))

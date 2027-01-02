@@ -60,11 +60,18 @@ def validate_order(order):
         start = parse_date(phase["date"])
         if phase.get("end") and parse_date(phase["end"]) < start:
             raise ValueError("节点结束日不能早于开始日。")
-    if order["done"] and not order.get("completed"):
-        order["completed"] = today().isoformat()
-    if not order["done"]:
-        order["completed"] = ""
+    set_order_done(order, order["done"])
     return order
+
+
+def set_order_done(order, done):
+    order["done"] = done
+    order["completed"] = (order.get("completed") or today().isoformat()) if done else ""
+
+
+def phase_done(phase):
+    # Read legacy approvals as completion, including imports and undo snapshots.
+    return bool(phase.get("done") or phase.get("passed"))
 
 
 def phase_name(value):
@@ -213,6 +220,8 @@ class Store:
         for order in orders:
             for phase in order.get("phases", []):
                 phase["name"] = phase_name(phase["name"])
+                phase["done"] = phase_done(phase)
+                phase.pop("passed", None)
         return [order for order in orders if bool(order.get("deleted_at")) == deleted]
 
     def save_order(self, order, order_id=None, *, settings=None):

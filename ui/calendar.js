@@ -137,6 +137,8 @@ let messageAction = null;
 let updating = false;
 let dockLayout = { mode: "full", edge: null, revision: -1 }, dockPreviousDay;
 let orderClickTimer, startOrderId;
+let rangeStart = null;
+const unnamedTitle = "未命名订单";
 const shownReminders = new Set();
 
 async function rpc(action, payload) {
@@ -153,12 +155,148 @@ function notify(text) {
   noticeTimer = setTimeout(() => { box.hidden = true; }, 2800);
 }
 
+let completionAudio;
+
+async function playCompletionSound() {
+  try {
+    completionAudio ||= new AudioContext();
+    const audio = completionAudio;
+    await audio.resume();
+    const time = audio.currentTime;
+    const tone = audio.createOscillator();
+    const volume = audio.createGain();
+    tone.type = "sine";
+    tone.frequency.setValueAtTime(680, time);
+    tone.frequency.exponentialRampToValueAtTime(1080, time + .09);
+    volume.gain.setValueAtTime(.001, time);
+    volume.gain.exponentialRampToValueAtTime(.15, time + .015);
+    volume.gain.exponentialRampToValueAtTime(.001, time + .24);
+    tone.connect(volume).connect(audio.destination);
+    tone.onended = () => volume.disconnect();
+    tone.start(time);
+    tone.stop(time + .25);
+  } catch {
+    // Audio availability should not affect saving an order.
+  }
+}
+
+function celebrateCompletion({ x, y, color }) {
+  void playCompletionSound();
+  if (state.settings.completion_fireworks === false || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const burst = el("div", undefined, "completion-burst");
+  burst.setAttribute("aria-hidden", "true");
+  burst.style.left = Math.max(38, Math.min(x, innerWidth - 38)) + "px";
+  burst.style.top = Math.max(38, Math.min(y, innerHeight - 38)) + "px";
+  document.body.append(burst);
+  const colors = [color || "#829ce0", "#efb54d", "#dc779b", "#71b5a0"];
+  const sparks = Array.from({ length: 12 }, (_, index) => {
+    const angle = index * Math.PI / 6;
+    const distance = index % 2 ? 23 : 34;
+    const dx = Math.cos(angle) * distance;
+    const dy = Math.sin(angle) * distance;
+    const spark = el("i");
+    spark.style.backgroundColor = colors[index % colors.length];
+    burst.append(spark);
+    return spark.animate([
+      { transform: "scale(.4)", opacity: .7 },
+      { transform: `translate(${dx * .7}px, ${dy * .7}px)`, opacity: 1, offset: .36 },
+      { transform: `translate(${dx}px, ${dy + 6}px) scale(.2)`, opacity: 0 },
+    ], { duration: 520, easing: "ease-out" }).finished;
+  });
+  Promise.allSettled(sparks).then(() => burst.remove());
+}
+
+function completionOrigin(event, color) {
+  const bounds = (event.submitter || event.currentTarget).getBoundingClientRect();
+  return { x: event.clientX || bounds.left + bounds.width / 2,
+    y: event.clientY || bounds.top + bounds.height / 2, color };
+}
+
+let rangeFrame, rangeColor, rangeTip, rangeX, rangeY;
+
+function stopRangeMotion() {
+  cancelAnimationFrame(rangeFrame);
+  rangeFrame = 0;
+  rangeTip = null;
+}
+
+function moveRangeTip(x, y) {
+  const { bar, bounds, left, right, backwards, single } = rangeTip;
+  // Keep the pointer on the bar while the free end moves in both axes.
+  const width = single ? right - left : Math.max(22, backwards ? right - x : x - left);
+  const from = single ? x - width / 2 : backwards ? right - width : left;
+  const top = y - bounds.top - orderBarHeight / 2;
+  bar.style.transform = `translate3d(${from - bounds.left}px,${top}px,0)`;
+  bar.style.width = width + "px";
+}
+
+function drawRangePreview(day, x, y) {
+  rangeColor ||= state.next_order_color || palette[0];
+  const [start, end] = [rangeStart, day].sort();
+  const backwards = day < rangeStart;
+  rangeTip = null;
+  for (const week of board.children) {
+    const cells = [...week.querySelectorAll(".day")];
+    const first = cells.find(cell => cell.dataset.day >= start);
+    const last = cells.findLast(cell => cell.dataset.day <= end);
+    let bar = week.querySelector(".range-draft");
+    const active = Boolean(first && last && (backwards ? first : last).dataset.day === day);
+    week.classList.toggle("range-active", active);
+    if (!first || !last) {
+      bar?.remove();
+      continue;
+    }
+    const bounds = week.getBoundingClientRect();
+    const left = first.getBoundingClientRect().left + 2;
+    const right = last.getBoundingClientRect().right - 2;
+    if (!bar) {
+      bar = el("div", undefined, "bar range-draft");
+      bar.setAttribute("aria-hidden", "true");
+      bar.append(el("span", undefined, "handle"), el("span", unnamedTitle, "bar-label"),
+        el("span", undefined, "handle"));
+      bar.style.setProperty("--work-color", rangeColor);
+      week.append(bar);
+    }
+    if (active) {
+      rangeTip = { bar, day, bounds, left, right, backwards, single: day === rangeStart };
+      moveRangeTip(x, y);
+    } else {
+      const top = (bounds.height - orderBarHeight) / 2;
+      bar.style.transform = `translate3d(${left - bounds.left}px,${top}px,0)`;
+      bar.style.width = (right - left) + "px";
+    }
+  }
+}
+
+function settleRange(id, origins) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  for (const bar of board.querySelectorAll(`.bar[data-order="${id}"]`)) {
+    const week = bar.closest(".week");
+    const from = origins.get(week.querySelector(".day").dataset.day);
+    const to = bar.getBoundingClientRect();
+    if (!from || !to.width) continue;
+    const dx = from.left - to.left, dy = from.top - to.top;
+    bar.animate([
+      { transform: `translate3d(${dx}px,${dy}px,0) scaleX(${from.width / to.width})`, transformOrigin: "left center" },
+      { transform: "translate3d(0,0,0) scaleX(1)", transformOrigin: "left center" },
+    ], { duration: 290, easing: "cubic-bezier(.2,1.38,.35,1)" });
+  }
+}
+
 function markStartOrder() {
   for (const button of $("board").querySelectorAll("[data-order]")) {
     button.classList.toggle("start-order", Number(button.dataset.order) === startOrderId);
   }
   const order = startOrderId == null ? null : byId(startOrderId);
-  $("start-prompt").hidden = !order;
+  stopRangeMotion();
+  board.querySelectorAll(".range-draft").forEach(trail => trail.remove());
+  board.querySelector(".range-active")?.classList.remove("range-active");
+  board.classList.toggle("choosing-range", Boolean(rangeStart));
+  if (!rangeStart) rangeColor = null;
+  else if (hitDay(rangeX, rangeY)?.dataset.day === rangeStart) drawRangePreview(rangeStart, rangeX, rangeY);
+  $("start-prompt").hidden = !order && !rangeStart;
+  $("start-prompt").classList.toggle("range-hint", Boolean(rangeStart));
+  if (rangeStart) $("start-prompt").textContent = "已选 " + zhDate(rangeStart) + " · 再双击日期建单 · Esc 取消";
   if (order) $("start-prompt").textContent = "「" + order.title + "」双击日历日期设为制作开始日 · Esc 取消";
 }
 
@@ -166,6 +304,7 @@ function pickStartFor(order) {
   if (order.done) return;
   hideOrderNote();
   startOrderId = order.id;
+  rangeStart = null;
   if ($("page-calendar").hidden) document.querySelector('[data-tab="calendar"]').click();
   markStartOrder();
 }
@@ -223,7 +362,7 @@ function phaseColor(name) {
 function phaseCountdown(phase) {
   const remaining = dayDistance(state.today, phaseEnd(phase));
   const time = remaining > 0 ? remaining + "天" : remaining === 0 ? "今天" : "已过 " + -remaining + " 天";
-  const status = (phase.done ? " · 已完成" : "") + (phase.passed ? " · 已通过" : "");
+  const status = phase.done ? " · 已完成 ✓" : "";
   return phase.name + " · " + time + status;
 }
 
@@ -251,12 +390,11 @@ function eventsOn(day) {
       phaseOccurrences.set(name, occurrence);
       if (!phaseOn(phase, day)) continue;
       hasNode = true;
-      nodes.push({ order, kind: phase.name + (phase.done ? " · 已完成" : "") +
-        (phase.passed ? " · 已通过 ✓" : ""), mark: "phase", phase,
+      nodes.push({ order, kind: phase.name + (phase.done ? " · 已完成 ✓" : ""), mark: "phase", phase,
         key: JSON.stringify([order.id, name, occurrence]) });
     }
     const span = spanOf(order);
-    if (!hasNode && !order.done && span && span[0] <= day && day <= span[1]) {
+    if (!hasNode && span && span[0] <= day && day <= span[1]) {
       schedules.push({ order, kind: "制作排期", mark: "work", key: order.id + ":work" });
     }
   }
@@ -281,7 +419,6 @@ function layoutWeek(week) {
     return left === -1 ? null : { left, right: week.findLastIndex((day) => day <= to) };
   };
   const entries = state.orders.flatMap((order) => {
-    if (order.done) return [];
     const span = spanOf(order);
     const work = span && clip(...span);
     const phases = [], detached = [];
@@ -306,6 +443,7 @@ function layoutWeek(week) {
 
 function drawOrderBar(week, { order, left, right, lane, span, phases }, deadlineRows) {
   const bar = el("button", undefined, "bar");
+  bar.classList.toggle("order-done", order.done);
   bar.dataset.order = order.id;
   bindOrderClick(bar, order);
   if (!span) bar.classList.add("detached-node");
@@ -313,7 +451,7 @@ function drawOrderBar(week, { order, left, right, lane, span, phases }, deadline
   bar.style.gridRow = String(lane + 2 + deadlineRows);
   bar.style.setProperty("--work-color", order.color);
   bar.setAttribute("aria-label", [order.title, span?.map(zhDate).join(" 至 "),
-    order.deadline && "正式截稿 " + zhDate(order.deadline)].filter(Boolean).join(" · "));
+    order.deadline && "正式截稿 " + zhDate(order.deadline), order.done && "已完稿"].filter(Boolean).join(" · "));
   const start = el("span", undefined, "handle");
   const end = el("span", undefined, "handle");
   if (span?.[0] === week[left]) start.dataset.edge = "start"; else start.classList.add("inactive");
@@ -325,7 +463,8 @@ function drawOrderBar(week, { order, left, right, lane, span, phases }, deadline
   const firstPhase = phases.find((entry) => entry.lane === 0);
   if (firstPhase) {
     const chipEnd = (firstPhase.right - left + 1) * 100 / daysWide;
-    label.style.maxWidth = "clamp(12px, calc(" + chipEnd + "% - 38px), 100%)";
+    const reserve = firstPhase.phase.done ? 52 : 38;
+    label.style.maxWidth = "clamp(0px, calc(" + chipEnd + "% - " + reserve + "px), 100%)";
   }
   if (phases.some((entry) => entry.lane === 0 && entry.left === left)) start.classList.add("beside-phase");
   if (phases.some((entry) => entry.lane === 0 && entry.right === right)) end.classList.add("beside-phase");
@@ -336,9 +475,8 @@ function drawOrderBar(week, { order, left, right, lane, span, phases }, deadline
     mark.style.top = (2 + phaseLane * phaseOverflowStep + (phaseLane ? 4 : 0)) + "px";
     const chip = el("span", undefined, "phase-chip");
     chip.classList.toggle("phase-done", Boolean(phase.done));
-    chip.classList.toggle("is-passed", Boolean(phase.passed));
     chip.append(el("span", phase.name, "phase-chip-label"));
-    if (phase.passed) chip.append(el("span", "✓", "phase-passed"));
+    if (phase.done) chip.append(el("span", "✓", "phase-check"));
     const color = phaseColor(phase.name);
     chip.dataset.phase = phase.name;
     chip.dataset.phaseIndex = order.phases.indexOf(phase);
@@ -357,15 +495,12 @@ function drawOrderBar(week, { order, left, right, lane, span, phases }, deadline
   return bar;
 }
 
-function renderMonth() {
-  hideOrderNote();
-  $("month").textContent = zhMonth(month);
-  const board = $("board");
+function monthRows(page, activeDay) {
   const collection = document.createDocumentFragment();
-  for (const week of weeksFor(month)) {
+  for (const week of weeksFor(page)) {
     const row = el("div", undefined, "week");
     const layout = layoutWeek(week);
-    const deadlines = week.map((day) => state.orders.filter((order) => !order.done && order.deadline === day));
+    const deadlines = week.map((day) => state.orders.filter((order) => order.deadline === day));
     const standalone = deadlines.map((orders) => orders.filter((order) => !spanOf(order)));
     const deadlineRows = Math.max(...standalone.map((orders) => orders.length));
     if (deadlineRows) {
@@ -385,23 +520,28 @@ function renderMonth() {
       cell.dataset.day = day;
       cell.style.gridColumn = String(index + 1);
       cell.setAttribute("aria-label", zhDate(day));
-      cell.setAttribute("aria-pressed", String(day === selected));
+      cell.setAttribute("aria-pressed", String(day === activeDay));
       if (day === state.today) cell.classList.add("current");
-      if (firstOfMonth(day) !== month) cell.classList.add("outside");
+      if (firstOfMonth(day) !== page) cell.classList.add("outside");
       const marks = el("span", undefined, "marks");
-      if (deadlines[index].some((order) => spanOf(order))) {
+      const scheduledDue = deadlines[index].filter((order) => spanOf(order));
+      if (scheduledDue.length) {
         const due = el("span", "•", "due");
-        due.title = "正式截稿";
+        const allDone = scheduledDue.every((order) => order.done);
+        due.classList.toggle("order-done", allDone);
+        due.title = allDone ? "正式截稿 · 已完稿" : "正式截稿";
         marks.append(due);
-        cell.setAttribute("aria-label", zhDate(day) + "，有正式截稿");
+        cell.setAttribute("aria-label", zhDate(day) + "，" + due.title);
       }
       cell.append(el("span", String(Number(day.slice(8))), "day-label"), marks);
       row.append(cell);
       for (const [position, order] of standalone[index].entries()) {
         const chip = el("button", "截稿 · " + (order.client || order.title), "cutoff-chip");
+        chip.classList.toggle("order-done", order.done);
         chip.dataset.order = order.id;
         bindOrderClick(chip, order, "start");
-        chip.setAttribute("aria-label", zhDate(day) + "正式截稿 · " + order.title + "，编辑订单");
+        chip.setAttribute("aria-label", [zhDate(day) + "正式截稿", order.title,
+          order.done && "已完稿", "编辑订单"].filter(Boolean).join(" · "));
         bindOrderPreview(chip, order, { label: chip });
         chip.style.gridColumn = String(index + 1);
         chip.style.gridRow = String(position + 2);
@@ -415,7 +555,13 @@ function renderMonth() {
     row.append(...bars);
     collection.append(row);
   }
-  board.replaceChildren(collection);
+  return collection;
+}
+
+function renderMonth() {
+  hideOrderNote();
+  $("month").textContent = zhMonth(month);
+  board.replaceChildren(monthRows(month, selected));
   markStartOrder();
   renderAgenda();
 }
@@ -438,11 +584,12 @@ function renderAgenda() {
   const day = selected;
   for (const { order, kind, phase, mark, key } of eventsOn(selected)) {
     const card = el("button", undefined, "agenda-item");
+    card.classList.toggle("order-done", order.done);
     card.dataset.agendaKey = key;
     const node = phase ? { order, phase, index: order.phases.indexOf(phase) } : null;
     if (mark === "due") bindOrderClick(card, order);
     else bindAgendaClick(card, order, day, node);
-    const detail = el("small", [kind, order.client].filter(Boolean).join(" · "));
+    const detail = el("small", [kind, order.client, order.done && "已完稿"].filter(Boolean).join(" · "));
     if (phase) {
       const dot = el("i", undefined, "agenda-phase-dot");
       dot.style.background = phaseColor(phase.name);
@@ -684,6 +831,7 @@ function renderTables() {
   for (const order of orders) {
     if (!trashView && (!order.done || $("include-done").checked)) {
       const row = orderRows.insertRow();
+      row.classList.toggle("order-done", order.done);
       const title = el("button", order.title);
       bindOrderClick(title, order);
       bindOrderPreview(title, order, { label: title });
@@ -716,10 +864,89 @@ function renderTables() {
   $("hourly-total").textContent = time ? "综合时薪 " + expense(income / time) + " / 小时，合计 " + time.toFixed(2) + " 小时" : "还没有可计算时薪的订单";
 }
 
+const monthWindow = $("month-window"), monthTrack = $("month-track");
+let settlingTurn;
+
+// Keep the live board in place for pointer capture. The neighbouring page is inert.
+function previewMonth(drag, direction) {
+  if (drag.direction === direction) return;
+  drag.direction = direction;
+  drag.page = monthAt(month, direction);
+  if (!drag.preview) {
+    drag.stride = board.getBoundingClientRect().width + 16;
+    drag.preview = el("div", undefined, "month-grid month-preview");
+    drag.preview.inert = true;
+    monthWindow.classList.add("turning");
+    monthTrack.append(drag.preview);
+  }
+  drag.preview.style.left = direction * drag.stride + "px";
+  drag.preview.replaceChildren(monthRows(drag.page, drag.page));
+  drag.ready = undefined;
+  showTurnHint(drag, false);
+}
+
+function showTurnHint(drag, ready) {
+  if (drag.ready === ready) return;
+  drag.ready = ready;
+  const hint = $("turn-hint");
+  hint.hidden = false;
+  hint.classList.toggle("ready", ready);
+  hint.textContent = ready ? "松开翻到 " + zhMonth(drag.page) :
+    (drag.direction < 0 ? "上月 · " : "下月 · ") + zhMonth(drag.page);
+}
+
+function dragMonth(drag, x, time) {
+  const dx = x - drag.x;
+  previewMonth(drag, dx < 0 ? 1 : -1);
+  drag.offset = Math.max(-drag.stride, Math.min(drag.stride, dx));
+  monthTrack.style.transform = "translate3d(" + drag.offset + "px,0,0)";
+  showTurnHint(drag, Math.abs(drag.offset) >= Math.min(200, drag.stride * .25));
+  // Only recent movement counts as a flick. Holding a short drag should spring back.
+  drag.samples.push({ x, time });
+  while (drag.samples.length > 1 && time - drag.samples[0].time > 110) drag.samples.shift();
+}
+
+function settleMonth(drag, commit) {
+  if (!commit) $("turn-hint").hidden = true;
+  else showTurnHint(drag, false);
+  const end = commit ? -drag.direction * drag.stride : 0;
+  const distance = Math.abs(end - drag.offset) / drag.stride;
+  const finish = () => {
+    settlingTurn = null;
+    slide?.cancel();
+    height?.cancel();
+    monthTrack.style.transform = "";
+    monthWindow.classList.remove("turning");
+    $("turn-hint").hidden = true;
+    drag.preview.remove();
+    if (commit) {
+      month = selected = drag.page;
+      renderMonth();
+    }
+  };
+  let slide, height;
+  if (distance < .005 || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    finish();
+    return;
+  }
+  const timing = { duration: 140 + 165 * distance, easing: "cubic-bezier(.2,.78,.25,1)", fill: "forwards" };
+  const shift = x => ({ transform: "translate3d(" + x + "px,0,0)" });
+  slide = monthTrack.animate([shift(drag.offset), shift(end)], timing);
+  if (commit) {
+    height = monthWindow.animate([{ height: board.offsetHeight + "px" },
+      { height: drag.preview.offsetHeight + "px" }], timing);
+  }
+  settlingTurn = finish;
+  slide.onfinish = () => { if (settlingTurn === finish) finish(); };
+}
+
 function moveMonth(direction) {
-  month = monthAt(month, direction);
-  selected = month;
-  renderMonth();
+  if (!state || gesture || updating) return;
+  settlingTurn?.();
+  hideOrderNote();
+  const drag = { offset: 0 };
+  previewMonth(drag, direction);
+  settleMonth(drag, true);
 }
 
 function hitDay(x, y) {
@@ -740,6 +967,17 @@ function hitDay(x, y) {
 
 const board = $("board");
 
+function startMonthDrag(event) {
+  if (event.button !== 0 || !state || updating || gesture) return;
+  settlingTurn?.();
+  gesture = { id: event.pointerId, x: event.clientX, y: event.clientY,
+    samples: [{ x: event.clientX, time: event.timeStamp }], paging: true, moved: false };
+}
+$("month").addEventListener("pointerdown", startMonthDrag);
+window.addEventListener("blur", () => {
+  if (gesture?.paging || gesture?.creating) endDrag({ pointerId: gesture.id }, true);
+});
+
 function phaseAt(element) {
   const chip = element.closest(".phase-chip");
   if (!chip) return null;
@@ -756,8 +994,9 @@ function matchesPhaseShortcut(event) {
 }
 
 board.addEventListener("pointerdown", (event) => {
+  if (settlingTurn) return;
   blockClick = 0;
-  if (!state || updating || gesture || event.target.closest(".cutoff-chip")) return;
+  if (!state || updating || gesture || event.target.closest(".cutoff-chip, .bar.order-done")) return;
   const node = phaseAt(event.target);
   if (node) {
     if (matchesPhaseShortcut(event)) {
@@ -772,8 +1011,16 @@ board.addEventListener("pointerdown", (event) => {
   }
   if (event.button !== 0) return;
   const bar = event.target.closest(".bar");
-  if (bar?.classList.contains("detached-node")) return;
-  const order = bar && byId(bar.dataset.order);
+  if (!bar) {
+    const cell = event.target.closest(".day");
+    if (cell && startOrderId == null) {
+      gesture = { id: event.pointerId, x: event.clientX, y: event.clientY,
+        anchor: rangeStart || cell.dataset.day, creating: true, moved: false };
+    }
+    return;
+  }
+  if (bar.classList.contains("detached-node")) return;
+  const order = byId(bar.dataset.order);
   const edge = event.target.closest(".handle")?.dataset.edge;
   const anchor = edge ? spanOf(order)[edge === "start" ? 0 : 1] : hitDay(event.clientX, event.clientY)?.dataset.day;
   if (!anchor) return;
@@ -812,11 +1059,21 @@ window.addEventListener("pointermove", (event) => {
   const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
   if (!gesture.moved && Math.hypot(dx, dy) < 6) return;
   if (!gesture.moved) {
+    if (gesture.paging && Math.abs(dx) < Math.abs(dy) * 1.25) return;
     hideOrderNote();
     gesture.moved = true;
     board.setPointerCapture(event.pointerId);
     const source = gesture.node?.chip || gesture.bar;
     if (source) gesture.visual = createDragVisual(source);
+  }
+  if (gesture.paging) {
+    dragMonth(gesture, event.clientX, event.timeStamp);
+    return;
+  }
+  if (gesture.creating) {
+    rangeStart = gesture.anchor;
+    followRange(event.clientX, event.clientY);
+    return;
   }
   if (!gesture.visual) return;
   const drag = gesture;
@@ -1040,6 +1297,24 @@ function endDrag(event, canceled) {
   blockClick = performance.now() + 160;
   if (drag.visual?.frame) cancelAnimationFrame(drag.visual.frame);
   if (board.hasPointerCapture(drag.id)) board.releasePointerCapture(drag.id);
+  if (drag.creating) {
+    const day = !canceled && hitDay(event.clientX, event.clientY)?.dataset.day;
+    if (day) saveRange(day, event);
+    else {
+      rangeStart = null;
+      markStartOrder();
+    }
+    return;
+  }
+  if (drag.paging) {
+    if (canceled) { settleMonth(drag, false); return; }
+    dragMonth(drag, event.clientX, event.timeStamp);
+    const first = drag.samples[0];
+    const speed = (event.clientX - first.x) / Math.max(1, event.timeStamp - first.time);
+    const flick = Math.abs(drag.offset) >= 42 && speed * -drag.direction > .65;
+    settleMonth(drag, drag.ready || flick);
+    return;
+  }
   if (canceled) { clearDrag(drag); return; }
   const finish = () => { clearDrag(drag); updating = false; };
   if (drag.node) {
@@ -1055,12 +1330,6 @@ function endDrag(event, canceled) {
       clearDrag(drag);
       if (target === drag.anchor) settlePhaseEdge(drag);
     }
-    return;
-  }
-  if (!drag.order) {
-    const x = event.clientX - drag.x, y = event.clientY - drag.y;
-    if (Math.abs(x) >= 55 && Math.abs(x) > Math.abs(y) * 1.25) moveMonth(x < 0 ? 1 : -1);
-    clearDrag(drag);
     return;
   }
   const target = hitDay(event.clientX, event.clientY)?.dataset.day;
@@ -1086,16 +1355,72 @@ board.addEventListener("click", (event) => {
   const cell = event.target.closest(".day");
   if (cell) selectDay(cell.dataset.day);
 });
+board.addEventListener("pointermove", ({ clientX, clientY }) => {
+  if (rangeStart && !gesture && !updating && !settlingTurn) followRange(clientX, clientY);
+});
+
+function followRange(clientX, clientY) {
+  rangeX = clientX;
+  rangeY = clientY;
+  rangeFrame ||= requestAnimationFrame(() => {
+    rangeFrame = 0;
+    const cell = hitDay(rangeX, rangeY);
+    if (!cell || !rangeStart || settlingTurn) return;
+    const day = cell.dataset.day;
+    if (rangeTip?.day === day) {
+      const bounds = cell.parentElement.getBoundingClientRect();
+      if (bounds.left === rangeTip.bounds.left && bounds.top === rangeTip.bounds.top && bounds.width === rangeTip.bounds.width) {
+        moveRangeTip(rangeX, rangeY);
+        return;
+      }
+    }
+    drawRangePreview(day, rangeX, rangeY);
+  });
+}
+
+async function saveRange(day, event) {
+  updating = true;
+  stopRangeMotion();
+  try {
+    const [start, end] = [rangeStart, day].sort();
+    drawRangePreview(day, event.clientX, event.clientY);
+    const origins = new Map();
+    for (const bar of board.querySelectorAll(".range-draft")) {
+      const firstDay = bar.closest(".week").querySelector(".day").dataset.day;
+      origins.set(firstDay, bar.getBoundingClientRect());
+    }
+    const saved = await rpc("save", { title: unnamedTitle, start, end, color: rangeColor });
+    rangeStart = null;
+    selected = day;
+    await refresh();
+    settleRange(saved.id, origins);
+    notify("已建单 · 点击色条补填名称 · Ctrl+Z 撤销");
+  } catch (error) {
+    rangeStart = null;
+    markStartOrder();
+    notify(error.message);
+  } finally { updating = false; }
+}
+
 board.addEventListener("dblclick", async (event) => {
   const cell = event.target.closest(".day");
-  if (!cell || startOrderId == null || updating || performance.now() < blockClick) return;
+  if (!cell || updating || settlingTurn || performance.now() < blockClick) return;
+  const day = cell.dataset.day;
+  if (startOrderId == null && !rangeStart) {
+    rangeStart = day;
+    rangeX = event.clientX;
+    rangeY = event.clientY;
+    markStartOrder();
+    return;
+  }
+  if (rangeStart) return saveRange(day, event);
   updating = true;
   try {
-    const start = cell.dataset.day;
-    await rpc("set_start", { id: startOrderId, start });
+    await rpc("set_start", { id: startOrderId, start: day });
     startOrderId = null;
+    markStartOrder();
     await refresh();
-    notify("制作开始日已设置为" + zhDate(start) + " · Ctrl+Z 撤销");
+    notify("制作开始日已设置为" + zhDate(day) + " · Ctrl+Z 撤销");
   } catch (error) { notify(error.message); }
   finally { updating = false; }
 });
@@ -1119,8 +1444,26 @@ function placePopup(popup, owner, x, y) {
 
 function closePopup(name) { $(name).hidden = true; }
 
+function orderDoneItem(order) {
+  return action(order.done ? "订单标为未完成" : "订单标为已完成", async (event) => {
+    if (updating) return;
+    const origin = completionOrigin(event, order.color);
+    closePopup("menu");
+    updating = true;
+    try {
+      await rpc("order_done", { id: order.id, done: !order.done, expected_revision: order.revision });
+      if (startOrderId === order.id) startOrderId = null;
+      await refresh();
+      notify((order.done ? "订单已恢复待交付" : "订单已完成") + " · Ctrl+Z 撤销");
+      if (!order.done) celebrateCompletion(origin);
+    } catch (error) { notify(error.message); }
+    finally { updating = false; }
+  });
+}
+
 function openPhaseMenu(event, target, anchor = event.currentTarget) {
   event.preventDefault();
+  clearTimeout(orderClickTimer);
   const { order, phase } = target;
   const menu = $("menu");
   const item = (label, callback, style) => action(label, () => {
@@ -1128,12 +1471,10 @@ function openPhaseMenu(event, target, anchor = event.currentTarget) {
     callback();
   }, style);
   menu.replaceChildren(el("p", order.title + " · " + phase.name + " · " + phaseDates(phase), "menu-title"),
-    item(phase.done ? "标为未完成" : "标为已完成", () => updatePhase(target, { done: !phase.done }, {
+    item(phase.done ? "节点标为未完成" : "节点标为已完成", () => updatePhase(target, { done: !phase.done }, {
       feedback: phase.done ? "已标为未完成" : "节点已完成",
     })),
-    item(phase.passed ? "取消节点已通过" : "节点已通过", () => updatePhase(target, { passed: !phase.passed }, {
-      feedback: phase.passed ? "已取消通过标记" : "节点已通过",
-    })),
+    orderDoneItem(order),
     item("编辑节点…", () => openCustomPhase(order, phase.date, target)),
     item("删除节点…", () => showMessage("删除节点", [
       [order.title + " · " + phase.name + " · " + zhDate(phase.date)]
@@ -1148,7 +1489,7 @@ async function updatePhase({ order, index, phase }, changes, options = {}) {
   const { select, feedback, dialog = false, remove = false } = options;
   try {
     const expected = { name: phase.name, date: phase.date, end: phase.end || "",
-      done: Boolean(phase.done), passed: Boolean(phase.passed) };
+      done: Boolean(phase.done) };
     const saved = await rpc("phase_update", { id: order.id, index, expected, changes, remove });
     if (dialog) $("custom-phase").close();
     if (select) {
@@ -1166,6 +1507,7 @@ async function updatePhase({ order, index, phase }, changes, options = {}) {
 
 function openMenu(event, day, order) {
   event.preventDefault();
+  clearTimeout(orderClickTimer);
   const menu = $("menu");
   menu.replaceChildren();
   const option = (label, callback, style, color) => {
@@ -1182,6 +1524,7 @@ function openMenu(event, day, order) {
     menu.append(item);
   };
   if (order) {
+    menu.append(orderDoneItem(order));
     option("编辑订单", () => editOrder(order));
     if (!order.done) option("选择制作开始日", () => pickStartFor(order));
     if (day) {
@@ -1333,7 +1676,6 @@ function drawPicker() {
 
 function addPhase(phase, fixed = false) {
   const row = el("div", undefined, "phase-row");
-  if (phase.passed) row.dataset.passed = "true";
   const name = el("input");
   name.placeholder = "节点名称";
   name.value = phase.name || "";
@@ -1376,6 +1718,7 @@ function editOrder(order = null, defaults = {}, focusField = "title") {
   expandDockForEditor();
   clearTimeout(orderClickTimer);
   startOrderId = null;
+  rangeStart = null;
   markStartOrder();
   hideOrderNote();
   currentOrder = order;
@@ -1403,6 +1746,7 @@ function editOrder(order = null, defaults = {}, focusField = "title") {
   updateSwatch();
   $("editor").showModal();
   form.elements[focusField].focus();
+  if (focusField === "title" && order?.title === unnamedTitle) form.elements.title.select();
 }
 
 $("order-form").addEventListener("submit", async (event) => {
@@ -1422,10 +1766,10 @@ $("order-form").addEventListener("submit", async (event) => {
     const date = row.querySelector(".date-field input");
     const end = row.querySelector(".phase-form-end");
     const done = row.querySelector("input[type=checkbox]");
-    return { name: name.value, date: date.value, end: end?.value || "", done: done.checked,
-      passed: row.dataset.passed === "true" };
+    return { name: name.value, date: date.value, end: end?.value || "", done: done.checked };
   });
   values.confirm_deadline = draftDateConfirmed === values.deadline;
+  const completion = values.done && !currentOrder?.done ? completionOrigin(event, draftColor) : null;
   $("save-order").disabled = true;
   try {
     const result = await rpc("save", values);
@@ -1440,6 +1784,7 @@ $("order-form").addEventListener("submit", async (event) => {
       $("editor").close();
       await refresh();
       notify("排单已保存");
+      if (completion) celebrateCompletion(completion);
     }
   } catch (error) { showFormError(error.message); }
   finally { $("save-order").disabled = false; }
@@ -1477,6 +1822,7 @@ function fillSettings() {
   $("offsets").replaceChildren();
   state.settings.reminders.forEach(addOffset);
   $("pref-popup").checked = state.settings.popup;
+  $("pref-completion-fireworks").checked = state.settings.completion_fireworks !== false;
   $("pref-startup").checked = state.settings.startup;
   $("pref-capacity").value = state.settings.capacity;
   fillPhaseShortcut();
@@ -1627,6 +1973,7 @@ $("settings-form").addEventListener("submit", async (event) => {
     await rpc("settings", {
       reminders, capacity: $("pref-capacity").value,
       popup: $("pref-popup").checked,
+      completion_fireworks: $("pref-completion-fireworks").checked,
     });
     await refresh();
     fillSettings();
@@ -1825,7 +2172,13 @@ $("new-order").addEventListener("click", () => editOrder());
 $("add-on-day").addEventListener("click", () => editOrder(null, { deadline: selected }));
 $("prev").addEventListener("click", () => moveMonth(-1));
 $("next").addEventListener("click", () => moveMonth(1));
-$("today").addEventListener("click", () => { month = firstOfMonth(state.today); selectDay(state.today); renderMonth(); });
+$("today").addEventListener("click", () => {
+  if (gesture) return;
+  settlingTurn?.();
+  month = firstOfMonth(state.today);
+  selectDay(state.today);
+  renderMonth();
+});
 $("only-done").addEventListener("change", renderTables);
 $("include-done").addEventListener("change", renderTables);
 for (const control of document.querySelectorAll("[data-tab]")) {
@@ -1836,6 +2189,10 @@ for (const control of document.querySelectorAll("[data-tab]")) {
       $("page-" + tab.dataset.tab).hidden = !active;
     }
     $("progress-toggle").hidden = control.dataset.tab !== "calendar";
+    if (rangeStart && control.dataset.tab !== "calendar") {
+      rangeStart = null;
+      markStartOrder();
+    }
   });
 }
 for (const button of document.querySelectorAll("[data-close]")) {
@@ -1860,6 +2217,7 @@ document.addEventListener("keydown", async (event) => {
       if (title === null) notify("没有可" + label + "的订单编辑");
       else {
         startOrderId = null;
+        rangeStart = null;
         await refresh();
         notify("已" + label + "「" + title + "」的编辑");
       }
@@ -1871,8 +2229,9 @@ document.addEventListener("keydown", async (event) => {
   if (gesture) endDrag({ pointerId: gesture.id }, true);
   if (agendaDrag) finishAgendaDrag(true);
   clearTimeout(orderClickTimer);
-  if (startOrderId != null) {
+  if (startOrderId != null || rangeStart) {
     startOrderId = null;
+    rangeStart = null;
     markStartOrder();
   }
   if (!$("date-picker").hidden || !$("menu").hidden) {
